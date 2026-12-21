@@ -233,7 +233,7 @@ export class SyncPlayer {
     const absDrift = Math.abs(signedDrift);
 
     if (forceHardSeek) {
-      this.setSafePlaybackRate(1);
+      this.setSafePlaybackRate(this.baseRate);
       this.lastLoadOrPlayAt = now;
       this.lastAutoSeekAt = now;
       this.suppressLocalEvents(2000);

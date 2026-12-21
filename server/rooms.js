@@ -455,7 +455,8 @@ export class RoomManager {
         isPlaying: true,
         position: 0,
         updatedAt: Date.now(),
-        rate: 1,
+        rate: room.playback.rate || 1,
+        seekNonce: (room.playback.seekNonce || 0) + 1,
       };
     } else {
       room.queue.push(track);
@@ -482,13 +483,15 @@ export class RoomManager {
         : this.getLivePosition(room, now);
 
     room.playback = {
+      ...room.playback,
       isPlaying: Boolean(isPlaying),
       position:
         room.currentTrack.durationSec > 0
           ? Math.min(nextPos, room.currentTrack.durationSec)
           : nextPos,
       updatedAt: now,
-      rate: 1,
+      rate: room.playback.rate || 1,
+      seekNonce: room.playback.seekNonce || 0,
     };
     room.seq++;
     return { room };

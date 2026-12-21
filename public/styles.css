@@ -801,43 +801,50 @@ button,
   pointer-events: none;
 }
 
-/* Blocks YouTube's unsynced native controls for everyone; controllers tap/double-tap cleanly */
+/* Composited touch surface strictly ABOVE the timeline bar so Android WebView & iOS never pass touches through to the YouTube iframe */
 .video-touch-shield {
   position: absolute;
-  inset: 0;
-  z-index: 3;
-  background: transparent;
-  touch-action: manipulation;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 54px;
+  z-index: 6;
+  background: rgba(0, 0, 0, 0.005);
+  transform: translateZ(0);
+  -webkit-transform: translateZ(0);
+  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   display: flex;
   align-items: center;
   justify-content: center;
+  cursor: pointer;
 }
 
 .seek-side-flash {
   position: absolute;
-  top: 44%;
+  top: 50%;
   transform: translateY(-50%);
-  background: rgba(13, 13, 16, 0.84);
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(13, 13, 16, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.25);
   color: #fff;
   font-size: 14px;
   font-weight: 700;
-  padding: 9px 16px;
+  padding: 10px 16px;
   border-radius: 999px;
   pointer-events: none;
   backdrop-filter: blur(6px);
   font-variant-numeric: tabular-nums;
-  z-index: 5;
+  z-index: 7;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
 }
 
 .seek-left {
-  left: 10%;
+  left: 8%;
 }
 
 .seek-right {
-  right: 10%;
+  right: 8%;
 }
 
 .video-center-hud {
@@ -845,8 +852,7 @@ button,
   align-items: center;
   justify-content: center;
   gap: 20px;
-  margin-bottom: 24px;
-  z-index: 4;
+  z-index: 7;
 }
 
 .video-hud-skip {
@@ -957,23 +963,23 @@ button,
   opacity: 0.48;
 }
 
-/* Synchronized App Timeline Overlay directly at the bottom of the video frame (replaces YouTube's bar) */
+/* Synchronized App Timeline Overlay directly at the bottom of the video frame (slim so video area above stays spacious for taps) */
 .video-timeline-overlay {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 5;
-  padding: 24px 10px 8px;
+  z-index: 7;
+  padding: 8px 10px 6px;
   background: linear-gradient(
     to top,
     rgba(13, 13, 16, 0.96) 0%,
-    rgba(13, 13, 16, 0.78) 58%,
+    rgba(13, 13, 16, 0.8) 70%,
     transparent 100%
   );
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .video-time-row {
@@ -1043,7 +1049,7 @@ button,
   justify-content: center;
   background: rgba(13, 13, 16, 0.9);
   padding: 16px;
-  z-index: 6;
+  z-index: 9;
 }
 
 .unlock-overlay {

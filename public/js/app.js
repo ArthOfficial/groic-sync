@@ -1,4 +1,4 @@
-import { SyncPlayer } from './sync-player.js?v=15';
+import { SyncPlayer } from './sync-player.js?v=16';
 
 const STORAGE_CLIENT_ID = 'groic_client_id';
 const STORAGE_USER_NAME = 'groic_user_name';
@@ -1279,10 +1279,16 @@ function updateTimeLabels(current, duration) {
   updateSeekVisualFill(current, duration);
 }
 
+let optimisticSeekPos = null;
+let optimisticSeekUntil = 0;
+
 setInterval(() => {
   if (!roomState || !roomState.currentTrack || isSeekingLocally) return;
   const duration = syncPlayer.getDuration();
-  const current = syncPlayer.getCurrentTime();
+  const current =
+    Date.now() < optimisticSeekUntil && optimisticSeekPos !== null
+      ? optimisticSeekPos
+      : syncPlayer.getCurrentTime();
 
   updateTimeLabels(current, duration);
   if (duration > 0) {
@@ -1513,10 +1519,14 @@ let chainedDelta = 0;
 let chainedSide = null;
 let chainedResetTimer = null;
 
-function showSideSeekFlash(side, totalDelta) {
+function showSideSeekFlash(side, totalDelta, { hideHud = true } = {}) {
   const isRight = side === 'right';
   const target = isRight ? els.seekRightFlash : els.seekLeftFlash;
   const other = isRight ? els.seekLeftFlash : els.seekRightFlash;
+  if (hideHud) {
+    clearTimeout(centerHudHideTimer);
+    els.videoCenterHud.classList.add('hidden');
+  }
   other.classList.add('hidden');
   target.textContent = isRight ? `${Math.abs(totalDelta)}s »` : `« ${Math.abs(totalDelta)}s`;
   target.classList.remove('hidden');
@@ -1526,7 +1536,7 @@ function showSideSeekFlash(side, totalDelta) {
   }, 850);
 }
 
-function performRelativeSeek(step, side) {
+function performRelativeSeek(step, side, { showFlash = true, hideHud = true } = {}) {
   if (!roomState?.currentTrack) return;
   if (!canControl()) {
     notifyNotHost('seek');
@@ -1541,13 +1551,22 @@ function performRelativeSeek(step, side) {
     chainedSide = null;
   }, 950);
 
+  const now = Date.now();
   const duration = syncPlayer.getDuration();
-  const basePos = syncPlayer.getCurrentTime();
+  const basePos =
+    now < optimisticSeekUntil && optimisticSeekPos !== null
+      ? optimisticSeekPos
+      : syncPlayer.getCurrentTime();
   const nextPos = Math.max(
     0,
     duration > 0 ? Math.min(duration - 1, basePos + step) : basePos + step
   );
-  showSideSeekFlash(side, chainedDelta);
+  optimisticSeekPos = nextPos;
+  optimisticSeekUntil = now + 1100;
+
+  if (showFlash) {
+    showSideSeekFlash(side, chainedDelta, { hideHud });
+  }
   updateTimeLabels(nextPos, duration);
   if (duration > 0) {
     els.seekSlider.value = String(Math.min(duration, nextPos));
@@ -1588,28 +1607,42 @@ function toggleRoomPlayPause() {
 let lastTapAt = 0;
 let lastTapSide = null;
 let singleTapTimer = null;
+let touchStartPoint = null;
+let ignoreMouseUntil = 0;
 
-els.videoCenterPlay.addEventListener('pointerup', (e) => {
-  e.stopPropagation();
+function bindInstantTap(el, handler) {
+  el.addEventListener(
+    'touchend',
+    (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ignoreMouseUntil = Date.now() + 500;
+      handler(e);
+    },
+    { passive: false }
+  );
+  el.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (Date.now() < ignoreMouseUntil) return;
+    handler(e);
+  });
+}
+
+bindInstantTap(els.videoCenterPlay, () => {
   toggleRoomPlayPause();
 });
 
-els.videoBack10Btn.addEventListener('pointerup', (e) => {
-  e.stopPropagation();
-  performRelativeSeek(-10, 'left');
+bindInstantTap(els.videoBack10Btn, () => {
+  performRelativeSeek(-10, 'left', { showFlash: false });
   showCenterHudTemporarily();
 });
 
-els.videoFwd10Btn.addEventListener('pointerup', (e) => {
-  e.stopPropagation();
-  performRelativeSeek(10, 'right');
+bindInstantTap(els.videoFwd10Btn, () => {
+  performRelativeSeek(10, 'right', { showFlash: false });
   showCenterHudTemporarily();
 });
 
-// Use pointerup (works reliably across iOS Safari, Android WebView, and desktop mouse!)
-els.videoTouchShield.addEventListener('pointerup', (e) => {
-  if (e.button && e.button !== 0) return;
-  if (e.target.closest('#video-center-hud')) return;
+function handleVideoSurfaceTap(clientX) {
   if (!roomState?.currentTrack) return;
 
   // Close settings popover if open
@@ -1620,11 +1653,11 @@ els.videoTouchShield.addEventListener('pointerup', (e) => {
 
   const now = Date.now();
   const rect = els.videoTouchShield.getBoundingClientRect();
-  const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
-  const side = relX < 0.4 ? 'left' : relX > 0.6 ? 'right' : 'center';
+  const relX = (clientX - rect.left) / Math.max(1, rect.width);
+  const side = relX < 0.38 ? 'left' : relX > 0.62 ? 'right' : 'center';
 
-  // Double-tap left (< 40%) = -10s; double-tap right (> 60%) = +10s (360ms window; single-tap waits 370ms)
-  if (side !== 'center' && lastTapSide === side && now - lastTapAt < 360) {
+  // Double-tap left (< 38%) = -10s; double-tap right (> 62%) = +10s (420ms window)
+  if (side !== 'center' && lastTapSide === side && now - lastTapAt < 420) {
     clearTimeout(singleTapTimer);
     lastTapAt = now;
     performRelativeSeek(side === 'right' ? 10 : -10, side);
@@ -1635,9 +1668,10 @@ els.videoTouchShield.addEventListener('pointerup', (e) => {
   lastTapSide = side;
   clearTimeout(singleTapTimer);
 
-  // Single tap on center immediately toggles HUD (or Play/Pause if HUD already visible);
-  // side tap waits 370ms so it NEVER steals a double-tap!
-  const delayMs = side === 'center' ? 0 : 370;
+  // Single tap on center immediately reveals/hides the Play/Pause HUD;
+  // side tap waits 320ms so a quick double-tap doesn't flicker the HUD first,
+  // and if HUD is already hidden, reveals it cleanly.
+  const delayMs = side === 'center' ? 0 : 320;
   singleTapTimer = setTimeout(() => {
     if (!roomState?.currentTrack) return;
     const hudVisible = !els.videoCenterHud.classList.contains('hidden');
@@ -1647,6 +1681,43 @@ els.videoTouchShield.addEventListener('pointerup', (e) => {
       showCenterHudTemporarily();
     }
   }, delayMs);
+}
+
+// Native touchstart/touchend for 100% reliable mobile taps & double-taps (Android WebView + iOS Safari)
+els.videoTouchShield.addEventListener(
+  'touchstart',
+  (e) => {
+    if (e.target.closest('#video-center-hud')) return;
+    if (e.touches.length === 1) {
+      touchStartPoint = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    } else {
+      touchStartPoint = null;
+    }
+  },
+  { passive: true }
+);
+
+els.videoTouchShield.addEventListener(
+  'touchend',
+  (e) => {
+    if (e.target.closest('#video-center-hud')) return;
+    if (!touchStartPoint || !e.changedTouches.length) return;
+    const t = e.changedTouches[0];
+    const moved = Math.hypot(t.clientX - touchStartPoint.x, t.clientY - touchStartPoint.y);
+    touchStartPoint = null;
+    if (moved > 28) return; // ignore accidental drags
+    e.preventDefault();
+    ignoreMouseUntil = Date.now() + 500;
+    handleVideoSurfaceTap(t.clientX);
+  },
+  { passive: false }
+);
+
+// Mouse click fallback for desktop browsers
+els.videoTouchShield.addEventListener('click', (e) => {
+  if (Date.now() < ignoreMouseUntil) return;
+  if (e.target.closest('#video-center-hud')) return;
+  handleVideoSurfaceTap(e.clientX);
 });
 
 els.videoSettingsBtn.addEventListener('click', (e) => {
