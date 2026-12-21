@@ -25,7 +25,7 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/styles.css?v=12" />
+    <link rel="stylesheet" href="/styles.css?v=13" />
   </head>
   <body>
     <div id="app" class="app-shell">
@@ -265,6 +265,14 @@
                 <div id="video-settings-popover" class="video-settings-popover hidden" role="dialog" aria-label="Video settings">
                   <div class="settings-group">
                     <div class="settings-label">
+                      <span>Autoplay Next Song</span>
+                      <button id="settings-autoplay-btn" type="button" class="pill-btn is-open">
+                        On
+                      </button>
+                    </div>
+                  </div>
+                  <div class="settings-group">
+                    <div class="settings-label">
                       <span>Playback Speed</span>
                       <span id="settings-speed-val" class="muted">1×</span>
                     </div>
@@ -366,6 +374,14 @@
 
                 <!-- Settings Popover (Synced Speed + Local Quality) -->
                 <div id="video-settings-popover" class="video-settings-popover hidden" role="dialog" aria-label="Video settings">
+                  <div class="settings-group">
+                    <div class="settings-label">
+                      <span>Autoplay Next Song</span>
+                      <button id="settings-autoplay-btn" type="button" class="pill-btn is-open">
+                        On
+                      </button>
+                    </div>
+                  </div>
                   <div class="settings-group">
                     <div class="settings-label">
                       <span>Playback Speed</span>
@@ -739,6 +755,14 @@
               <div id="queue-list" class="scroll-list">
                 <div class="empty-list">Queue is empty. Add tracks from the YouTube tab.</div>
               </div>
+
+              <div id="up-next-auto-card" class="now-playing-card hidden" style="border-color:rgba(34,197,94,0.35);">
+                <div class="section-head">
+                  <h3>Up Next (Autoplay)</h3>
+                  <span class="pill pill-live">Recommended</span>
+                </div>
+                <div id="up-next-auto-body"></div>
+              </div>
             </div>
 
             <!-- TAB: CHAT -->
@@ -791,6 +815,6 @@
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
     <script src="/socket.io/socket.io.js"></script>
-    <script type="module" src="/js/app.js?v=12"></script>
+    <script type="module" src="/js/app.js?v=13"></script>
   </body>
 </html>

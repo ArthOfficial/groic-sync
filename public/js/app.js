@@ -1,4 +1,4 @@
-import { SyncPlayer } from './sync-player.js?v=12';
+import { SyncPlayer } from './sync-player.js?v=13';
 
 const STORAGE_CLIENT_ID = 'groic_client_id';
 const STORAGE_USER_NAME = 'groic_user_name';
@@ -138,6 +138,7 @@ const els = {
   centerPauseIcon: $('center-pause-icon'),
   videoSettingsPopover: $('video-settings-popover'),
   videoSettingsBtn: $('video-settings-btn'),
+  settingsAutoplayBtn: $('settings-autoplay-btn'),
   settingsSpeedVal: $('settings-speed-val'),
   speedOptions: $('speed-options'),
   qualityOptions: $('quality-options'),
@@ -195,6 +196,8 @@ const els = {
   nowPlayingQueueCard: $('now-playing-queue-card'),
   nowPlayingQueueBody: $('now-playing-queue-body'),
   autoplayToggleBtn: $('autoplay-toggle-btn'),
+  upNextAutoCard: $('up-next-auto-card'),
+  upNextAutoBody: $('up-next-auto-body'),
   suggestionsSection: $('suggestions-section'),
   suggestionsCount: $('suggestions-count'),
   suggestionsList: $('suggestions-list'),
@@ -461,6 +464,9 @@ const syncPlayer = new SyncPlayer({
   },
   onGuestSeekBlocked: () => {
     showToast('Timeline locked to host (you can still change your own video quality)');
+  },
+  onDurationKnown: (trackUid, durationSec) => {
+    socket.emit('player:duration', { trackUid, durationSec });
   },
   onEnded: (trackUid) => {
     socket.emit('player:ended', { trackUid });
@@ -922,12 +928,39 @@ function renderQueue() {
   if (!roomState) return;
   const allowed = canControl();
 
-  // Pinned Now Playing card + Autoplay toggle
+  // Pinned Now Playing card + Autoplay toggle (in both Playlist tab & ⚙ Settings)
   const current = roomState.currentTrack;
+  const autoplayOn = Boolean(roomState.autoplay);
   els.nowPlayingQueueCard.classList.toggle('hidden', !current);
-  els.autoplayToggleBtn.textContent = roomState.autoplay ? 'Autoplay: On' : 'Autoplay: Off';
-  els.autoplayToggleBtn.classList.toggle('is-open', Boolean(roomState.autoplay));
+  els.autoplayToggleBtn.textContent = autoplayOn ? 'Autoplay: On' : 'Autoplay: Off';
+  els.autoplayToggleBtn.classList.toggle('is-open', autoplayOn);
   els.autoplayToggleBtn.classList.toggle('is-locked', !allowed);
+  els.settingsAutoplayBtn.textContent = autoplayOn ? 'On' : 'Off';
+  els.settingsAutoplayBtn.classList.toggle('is-open', autoplayOn);
+  els.settingsAutoplayBtn.classList.toggle('is-locked', !allowed);
+
+  // Up Next Autoplay Recommendation card (shown when queue is empty and Autoplay is ON)
+  const autoRec = roomState.upNextAuto;
+  const showAutoCard = Boolean(current && autoplayOn && autoRec && (roomState.queue || []).length === 0);
+  els.upNextAutoCard.classList.toggle('hidden', !showAutoCard);
+  if (showAutoCard) {
+    const playRecBtn = allowed
+      ? `<button type="button" class="btn btn-primary btn-xs" id="play-auto-rec-btn">▶ Play</button>`
+      : '';
+    els.upNextAutoBody.innerHTML = `
+      <div class="track-row">
+        <div class="thumb-wrap">
+          <img src="${escapeHtml(autoRec.thumbnail)}" alt="" />
+          ${autoRec.durationText ? `<span class="duration-tag">${escapeHtml(autoRec.durationText)}</span>` : ''}
+        </div>
+        <div class="row-info">
+          <div class="row-title">${escapeHtml(autoRec.title)}</div>
+          <div class="row-sub">${escapeHtml(autoRec.channel)} · next based on current song</div>
+        </div>
+        <div class="row-actions">${playRecBtn}</div>
+      </div>
+    `;
+  }
 
   if (current) {
     const eqHtml = roomState.playback?.isPlaying
@@ -1906,8 +1939,7 @@ els.batchQueueAllBtn.addEventListener('click', () => {
   });
 });
 
-// Queue & Suggestions actions
-els.autoplayToggleBtn.addEventListener('click', () => {
+function handleAutoplayToggle() {
   if (!roomState) return;
   if (!canControl()) {
     notifyNotHost('songs');
@@ -1916,8 +1948,23 @@ els.autoplayToggleBtn.addEventListener('click', () => {
   const nextVal = !roomState.autoplay;
   socket.emit('room:autoplay', { enabled: nextVal }, (res) => {
     if (res?.error) showToast(res.error);
-    else showToast(nextVal ? 'Autoplay related songs ON' : 'Autoplay OFF');
+    else showToast(nextVal ? 'Autoplay ON — plays related songs automatically' : 'Autoplay OFF');
   });
+}
+
+// Queue & Suggestions actions
+els.autoplayToggleBtn.addEventListener('click', handleAutoplayToggle);
+els.settingsAutoplayBtn.addEventListener('click', handleAutoplayToggle);
+
+els.upNextAutoBody.addEventListener('click', (e) => {
+  if (!e.target.closest('#play-auto-rec-btn')) return;
+  if (!canControl()) {
+    notifyNotHost('songs');
+    return;
+  }
+  if (roomState?.upNextAuto) {
+    socket.emit('queue:play-now', { track: roomState.upNextAuto });
+  }
 });
 
 els.suggestionsList.addEventListener('click', (e) => {
