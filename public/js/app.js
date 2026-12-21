@@ -1,4 +1,4 @@
-import { SyncPlayer } from './sync-player.js';
+import { SyncPlayer } from './sync-player.js?v=9';
 
 const STORAGE_CLIENT_ID = 'groic_client_id';
 const STORAGE_USER_NAME = 'groic_user_name';
