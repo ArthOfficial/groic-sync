@@ -266,11 +266,14 @@ app.get('/api/related', async (req, res) => {
   }
 });
 
-// Serve static PWA files
+// Serve static PWA files (always revalidate so Android WebView & browsers get deploys immediately)
 app.use(
   express.static(PUBLIC_DIR, {
     etag: true,
-    maxAge: process.env.NODE_ENV === 'production' ? '1h' : 0,
+    maxAge: 0,
+    setHeaders: (res) => {
+      res.setHeader('Cache-Control', 'no-cache');
+    },
   })
 );
 
