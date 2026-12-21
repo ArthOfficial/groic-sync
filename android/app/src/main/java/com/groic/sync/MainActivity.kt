@@ -42,6 +42,7 @@ class MainActivity : AppCompatActivity() {
         private const val REQ_POST_NOTIFICATIONS = 1001
         private const val CHAT_CHANNEL_ID = "groic_chat_channel"
         private const val EXTRA_OPEN_CHAT = "extra_open_chat"
+        private const val EXTRA_OPEN_QUEUE = "extra_open_queue"
     }
 
     private var chatNotifCounter = 5000
@@ -191,6 +192,13 @@ class MainActivity : AppCompatActivity() {
         if (intent.getBooleanExtra(EXTRA_OPEN_CHAT, false)) {
             webView.evaluateJavascript(
                 "window.GroicBridge && window.GroicBridge.openChatTab();",
+                null
+            )
+            return
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_QUEUE, false)) {
+            webView.evaluateJavascript(
+                "window.GroicBridge && window.GroicBridge.openQueueTab();",
                 null
             )
             return
@@ -406,6 +414,47 @@ class MainActivity : AppCompatActivity() {
                     .setContentTitle(title)
                     .setContentText(message)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .setContentIntent(pending)
+                    .build()
+
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(chatNotifCounter++, notification)
+            }
+        }
+
+        @JavascriptInterface
+        fun showSuggestionNotification(sender: String, songTitle: String, roomName: String) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+
+            runOnUiThread {
+                val tapIntent = Intent(this@MainActivity, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(EXTRA_OPEN_QUEUE, true)
+                }
+                val pending = PendingIntent.getActivity(
+                    this@MainActivity,
+                    chatNotifCounter,
+                    tapIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val title = if (roomName.isNotBlank()) "Song suggested · $roomName" else "Song suggested"
+                val body = "$sender suggested: $songTitle"
+                val notification = NotificationCompat.Builder(this@MainActivity, CHAT_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_music_note)
+                    .setColor(Color.parseColor("#F97316"))
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setAutoCancel(true)
                     .setContentIntent(pending)

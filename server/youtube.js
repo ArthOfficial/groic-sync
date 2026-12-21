@@ -38,12 +38,27 @@ function setCached(key, data) {
   cache.set(key, { data, at: Date.now() });
 }
 
-export function extractVideoId(rawInput) {
+export function parseStartTime(raw) {
+  if (raw == null || raw === '') return 0;
+  const str = String(raw).trim().toLowerCase();
+  if (/^\d+$/.test(str)) return Number(str);
+  if (/^\d+s$/.test(str)) return Number(str.slice(0, -1));
+  const match = str.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/);
+  if (match && (match[1] || match[2] || match[3])) {
+    const h = Number(match[1] || 0);
+    const m = Number(match[2] || 0);
+    const s = Number(match[3] || 0);
+    return h * 3600 + m * 60 + s;
+  }
+  return 0;
+}
+
+export function extractYouTubeLinkInfo(rawInput) {
   if (!rawInput || typeof rawInput !== 'string') return null;
   const input = rawInput.trim();
 
   if (/^[a-zA-Z0-9_-]{11}$/.test(input)) {
-    return input;
+    return { videoId: input, startSeconds: 0, playlistId: null };
   }
 
   try {
@@ -51,9 +66,16 @@ export function extractVideoId(rawInput) {
     const url = new URL(normalized);
     const host = url.hostname.replace(/^www\./i, '').toLowerCase();
 
+    const startSeconds = parseStartTime(url.searchParams.get('t') || url.searchParams.get('start'));
+    const rawList = url.searchParams.get('list');
+    const playlistId = rawList && /^[a-zA-Z0-9_-]{10,64}$/.test(rawList) ? rawList : null;
+
     if (host === 'youtu.be') {
       const id = url.pathname.split('/').filter(Boolean)[0];
-      return id && /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
+      if (id && /^[a-zA-Z0-9_-]{11}$/.test(id)) {
+        return { videoId: id, startSeconds, playlistId };
+      }
+      return null;
     }
 
     if (
@@ -62,12 +84,20 @@ export function extractVideoId(rawInput) {
       host === 'music.youtube.com' ||
       host === 'youtube-nocookie.com'
     ) {
-      const v = url.searchParams.get('v');
-      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
-
       const parts = url.pathname.split('/').filter(Boolean);
+      const v = url.searchParams.get('v');
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) {
+        return { videoId: v, startSeconds, playlistId };
+      }
+
       if (['embed', 'shorts', 'live', 'v'].includes(parts[0]) && parts[1]) {
-        return /^[a-zA-Z0-9_-]{11}$/.test(parts[1]) ? parts[1] : null;
+        if (/^[a-zA-Z0-9_-]{11}$/.test(parts[1])) {
+          return { videoId: parts[1], startSeconds, playlistId };
+        }
+      }
+
+      if (parts[0] === 'playlist' && playlistId) {
+        return { videoId: null, startSeconds: 0, playlistId };
       }
     }
   } catch {
@@ -75,6 +105,26 @@ export function extractVideoId(rawInput) {
   }
 
   return null;
+}
+
+export function extractVideoId(rawInput) {
+  return extractYouTubeLinkInfo(rawInput)?.videoId || null;
+}
+
+export function extractAllYouTubeLinks(rawText) {
+  if (!rawText || typeof rawText !== 'string') return [];
+  const tokens = rawText
+    .split(/[\s,\n\r]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const links = [];
+  for (const token of tokens) {
+    const info = extractYouTubeLinkInfo(token);
+    if (info && (info.videoId || info.playlistId)) {
+      links.push(info);
+    }
+  }
+  return links;
 }
 
 export function formatDuration(seconds) {
@@ -327,14 +377,145 @@ export async function getVideoMeta(videoId) {
   }
 }
 
+export async function getPlaylistTracks(playlistId, limit = 30) {
+  if (!/^[a-zA-Z0-9_-]{10,64}$/.test(String(playlistId || ''))) {
+    return { title: 'YouTube Playlist', items: [] };
+  }
+  const cacheKey = `pl:${playlistId}:${limit}`;
+  const cached = getCached(cacheKey, DISCOVER_CACHE_TTL_MS);
+  if (cached) return cached;
+
+  const url = `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}&hl=en`;
+  const res = await fetch(url, {
+    headers: YT_HEADERS,
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`Playlist HTTP ${res.status}`);
+
+  const html = await res.text();
+  const initialData = extractInitialDataJson(html);
+  if (!initialData) throw new Error('Could not parse YouTube playlist');
+
+  const playlistTitle =
+    extractText(initialData?.metadata?.playlistMetadataRenderer?.title) ||
+    extractText(initialData?.header?.playlistHeaderRenderer?.title) ||
+    'YouTube Playlist';
+
+  const items = [];
+  const seen = new Set();
+
+  function walkPlaylist(node) {
+    if (!node || typeof node !== 'object' || items.length >= limit) return;
+    if (Array.isArray(node)) {
+      for (const el of node) {
+        if (items.length >= limit) break;
+        walkPlaylist(el);
+      }
+      return;
+    }
+    if (node.playlistVideoRenderer) {
+      const pvr = node.playlistVideoRenderer;
+      const id = typeof pvr.videoId === 'string' ? pvr.videoId.trim() : '';
+      const title = extractText(pvr.title);
+      if (/^[a-zA-Z0-9_-]{11}$/.test(id) && title && !seen.has(id)) {
+        seen.add(id);
+        const channel = extractText(pvr.shortBylineText) || 'YouTube';
+        const durationText = extractText(pvr.lengthText);
+        const durationSec = Number(pvr.lengthSeconds) || parseDurationText(durationText);
+        const thumbs = pvr.thumbnail?.thumbnails;
+        const bestThumb =
+          (Array.isArray(thumbs) && thumbs.length > 0 && thumbs[thumbs.length - 1]?.url) ||
+          `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+        items.push({
+          id,
+          title,
+          channel,
+          durationSec,
+          durationText: durationText || (durationSec > 0 ? formatDuration(durationSec) : ''),
+          viewsText: '',
+          thumbnail: bestThumb.startsWith('//') ? `https:${bestThumb}` : bestThumb,
+        });
+      }
+      return;
+    }
+    for (const val of Object.values(node)) {
+      if (items.length >= limit) break;
+      if (val && typeof val === 'object') walkPlaylist(val);
+    }
+  }
+
+  walkPlaylist(initialData);
+  const result = { title: playlistTitle, items };
+  setCached(cacheKey, result);
+  return result;
+}
+
+export async function resolveYouTubeLinks(rawInput) {
+  const links = extractAllYouTubeLinks(rawInput);
+  if (!links.length) return null;
+
+  // Pure playlist link (or single link with explicit playlist?list=...)
+  if (links.length === 1 && !links[0].videoId && links[0].playlistId) {
+    const pl = await getPlaylistTracks(links[0].playlistId, 30);
+    return {
+      isPlaylist: true,
+      playlistTitle: pl.title,
+      items: pl.items,
+    };
+  }
+
+  // Single video link that also contains a playlist (?v=...&list=...)
+  if (links.length === 1 && links[0].videoId && links[0].playlistId && !links[0].playlistId.startsWith('RD')) {
+    try {
+      const [firstMeta, pl] = await Promise.all([
+        getVideoMeta(links[0].videoId),
+        getPlaylistTracks(links[0].playlistId, 30),
+      ]);
+      const firstItem = { ...firstMeta, startSeconds: links[0].startSeconds || 0 };
+      const rest = pl.items.filter((i) => i.id !== firstItem.id);
+      if (rest.length > 0) {
+        return {
+          isPlaylist: true,
+          playlistTitle: pl.title,
+          items: [firstItem, ...rest],
+        };
+      }
+    } catch {
+      // Fall back to resolving the single video
+    }
+  }
+
+  // One or multiple direct video URLs
+  const uniqueLinks = [];
+  const seen = new Set();
+  for (const l of links) {
+    if (l.videoId && !seen.has(l.videoId) && uniqueLinks.length < 25) {
+      seen.add(l.videoId);
+      uniqueLinks.push(l);
+    }
+  }
+
+  const resolved = await Promise.all(
+    uniqueLinks.map(async (l) => {
+      const meta = await getVideoMeta(l.videoId);
+      return { ...meta, startSeconds: l.startSeconds || 0 };
+    })
+  );
+
+  return {
+    isPlaylist: resolved.length > 1,
+    playlistTitle: resolved.length > 1 ? `${resolved.length} Pasted Links` : '',
+    items: resolved,
+  };
+}
+
 export async function searchYouTube(rawQuery, limit = 18, { filter = 'all' } = {}) {
   const query = String(rawQuery || '').trim();
   if (!query) return [];
 
-  const directId = extractVideoId(query);
-  if (directId) {
-    const meta = await getVideoMeta(directId);
-    return [meta];
+  const direct = await resolveYouTubeLinks(query);
+  if (direct && direct.items.length > 0) {
+    return direct.items;
   }
 
   let effectiveQuery = query;

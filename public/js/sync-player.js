@@ -28,9 +28,11 @@ export class SyncPlayer {
     onUserPlay,
     onUserPause,
     onUserSeek,
+    onGuestSeekBlocked,
     onEnded,
     onMediaAction,
     onOpenChatTab,
+    onOpenQueueTab,
     onSyncStatus,
     onUnlockNeeded,
   }) {
@@ -38,9 +40,11 @@ export class SyncPlayer {
     this.onUserPlay = onUserPlay;
     this.onUserPause = onUserPause;
     this.onUserSeek = onUserSeek;
+    this.onGuestSeekBlocked = onGuestSeekBlocked;
     this.onEnded = onEnded;
     this.onMediaAction = onMediaAction;
     this.onOpenChatTab = onOpenChatTab;
+    this.onOpenQueueTab = onOpenQueueTab;
     this.onSyncStatus = onSyncStatus;
     this.onUnlockNeeded = onUnlockNeeded;
 
@@ -62,15 +66,119 @@ export class SyncPlayer {
     this.lastPlayingAt = 0;
     this.lastAutoSeekAt = 0;
     this.activeCatchupRate = 1;
-    this.lastUserSeekCheckPos = 0;
+    this.preferredQuality = localStorage.getItem('groic_video_quality') || 'large'; // 480p default
+    this.lastSamplePos = null;
+    this.lastSampleAt = 0;
+    this.lastSampleState = -1;
     this.autoplayCheckTimer = null;
     this.wakeLock = null;
     this.wakeLockWanted = false;
     this.bgWatchdog = null;
+    this.seekDetectorTimer = null;
 
     this.bindMediaSession();
     this.bindAndroidBridge();
     this.startBackgroundWatchdog();
+    this.startIframeSeekDetector();
+  }
+
+  setPreferredQuality(quality) {
+    const allowed = ['default', 'small', 'medium', 'large', 'hd720'];
+    const q = allowed.includes(quality) ? quality : 'large';
+    this.preferredQuality = q;
+    try {
+      localStorage.setItem('groic_video_quality', q);
+    } catch {
+      // ignore
+    }
+    this.applyPreferredQuality();
+  }
+
+  applyPreferredQuality() {
+    if (!this.isReady || !this.player) return;
+    const q = this.preferredQuality;
+    try {
+      if (q === 'default') {
+        if (typeof this.player.setPlaybackQualityRange === 'function') {
+          this.player.setPlaybackQualityRange('small', 'hd720');
+        }
+        if (typeof this.player.setPlaybackQuality === 'function') {
+          this.player.setPlaybackQuality('default');
+        }
+      } else {
+        if (typeof this.player.setPlaybackQualityRange === 'function') {
+          this.player.setPlaybackQualityRange(q, q);
+        }
+        if (typeof this.player.setPlaybackQuality === 'function') {
+          this.player.setPlaybackQuality(q);
+        }
+      }
+    } catch {
+      // ignore YouTube API quirks
+    }
+  }
+
+  resetSeekSample() {
+    this.lastSamplePos = null;
+    this.lastSampleAt = 0;
+    this.lastSampleState = -1;
+  }
+
+  startIframeSeekDetector() {
+    if (this.seekDetectorTimer) return;
+    // Detects deliberate user seeks inside YouTube's own iframe (double-tap +/-10s or dragging red bar)
+    // by measuring sudden local playback jumps — cleanly distinct from network buffering!
+    this.seekDetectorTimer = setInterval(() => {
+      if (!this.isReady || !this.player || !this.currentTrack) {
+        this.resetSeekSample();
+        return;
+      }
+
+      const now = Date.now();
+      const ytState = this.player.getPlayerState?.();
+      const pos = this.getCurrentTime();
+
+      if (now < this.suppressEventsUntil || ytState === 3 || ytState === -1 || ytState === 5) {
+        this.lastSamplePos = pos;
+        this.lastSampleAt = now;
+        this.lastSampleState = ytState;
+        return;
+      }
+
+      if (this.lastSamplePos !== null && (this.lastSampleState === 1 || this.lastSampleState === 2)) {
+        const dtSec = (now - this.lastSampleAt) / 1000;
+        if (dtSec > 0.05 && dtSec < 2.0) {
+          const expected =
+            this.lastSamplePos + (this.lastSampleState === 1 ? dtSec * this.activeCatchupRate : 0);
+          const jump = Math.abs(pos - expected);
+
+          // A real double-tap (+/-10s) or timeline drag jumps >= 3.2s within 250ms;
+          // buffering only stalls forward progress (jump ~ 0.25s) and resolution switches stay at same second.
+          if (jump >= 3.2) {
+            if (this.canControl) {
+              this.lastLoadOrPlayAt = now;
+              this.lastAutoSeekAt = now;
+              this.suppressLocalEvents(1400);
+              this.onUserSeek?.(pos);
+            } else {
+              // Guest tried to scrub/double-tap timeline in host-only mode -> snap back to room time!
+              const targetPos = this.getTargetPosition();
+              this.suppressLocalEvents(1400);
+              this.player.seekTo(targetPos, true);
+              this.onGuestSeekBlocked?.();
+            }
+            this.lastSamplePos = pos;
+            this.lastSampleAt = now;
+            this.lastSampleState = ytState;
+            return;
+          }
+        }
+      }
+
+      this.lastSamplePos = pos;
+      this.lastSampleAt = now;
+      this.lastSampleState = ytState;
+    }, 250);
   }
 
   setInRoom(inRoom) {
@@ -128,40 +236,40 @@ export class SyncPlayer {
       return 'resynced';
     }
 
-    // Zone 1: < 1.5s drift -> leave buffer completely untouched for smooth playback
-    if (absDrift < 1.5) {
-      if (absDrift < 0.65 && this.activeCatchupRate !== 1) {
+    // Zone 1: < 1.2s drift -> leave buffer completely untouched for smooth playback
+    if (absDrift < 1.2) {
+      if (absDrift < 0.55 && this.activeCatchupRate !== 1) {
         this.setSafePlaybackRate(1);
       }
       return 'synced';
     }
 
-    // Zone 2: 1.5s to 4.5s drift -> gentle speed nudge (ZERO buffering / ZERO audio hang!)
-    if (absDrift <= 4.5) {
-      const nudge = signedDrift > 0 ? 1.05 : 0.95;
+    // Zone 2: 1.2s to 3.8s drift -> gentle speed nudge (ZERO buffering / ZERO audio hang!)
+    if (absDrift <= 3.8) {
+      const nudge = signedDrift > 0 ? 1.08 : 0.92;
       this.setSafePlaybackRate(nudge);
       return 'catching-up';
     }
 
-    // Zone 3: > 4.5s drift -> hard seek only after 15s cooldown & not right after loading/buffering
+    // Zone 3: > 3.8s drift -> hard seek with 8s cooldown & buffer-lead compensation
     const canHardSeek =
-      now - this.lastAutoSeekAt > 15_000 &&
-      now - this.lastLoadOrPlayAt > 5000 &&
-      now - this.lastBufferingAt > 4000;
+      now - this.lastAutoSeekAt > 8_000 &&
+      now - this.lastLoadOrPlayAt > 3500 &&
+      now - this.lastBufferingAt > 3000;
 
     if (canHardSeek) {
       this.setSafePlaybackRate(1);
       this.lastAutoSeekAt = now;
       this.lastLoadOrPlayAt = now;
-      this.suppressLocalEvents(2200);
-      // Add +0.5s buffer-lead compensation so playback lands in sync after YouTube buffers
-      const leadTarget = this.targetPlayback.isPlaying ? targetPos + 0.5 : targetPos;
+      this.resetSeekSample();
+      this.suppressLocalEvents(2000);
+      const leadTarget = this.targetPlayback.isPlaying ? targetPos + 0.45 : targetPos;
       this.player.seekTo(leadTarget, true);
       return 'resynced';
     }
 
     // While on hard-seek cooldown, still gently nudge playback rate toward target
-    this.setSafePlaybackRate(signedDrift > 0 ? 1.1 : 0.9);
+    this.setSafePlaybackRate(signedDrift > 0 ? 1.12 : 0.88);
     return 'catching-up';
   }
 
@@ -183,6 +291,7 @@ export class SyncPlayer {
       events: {
         onReady: () => {
           this.isReady = true;
+          this.applyPreferredQuality();
           if (this.pendingState) {
             const state = this.pendingState;
             this.pendingState = null;
@@ -280,14 +389,24 @@ export class SyncPlayer {
     if (isNewVideo) {
       this.loadedVideoId = track.id;
       this.activeCatchupRate = 1;
+      this.resetSeekSample();
       this.lastLoadOrPlayAt = Date.now();
       this.lastAutoSeekAt = Date.now();
-      this.suppressLocalEvents(3500);
+      this.suppressLocalEvents(3200);
       if (this.targetPlayback.isPlaying) {
-        this.player.loadVideoById({ videoId: track.id, startSeconds: targetPos });
+        this.player.loadVideoById({
+          videoId: track.id,
+          startSeconds: targetPos,
+          suggestedQuality: this.preferredQuality,
+        });
+        this.applyPreferredQuality();
         this.scheduleAutoplayCheck();
       } else {
-        this.player.cueVideoById({ videoId: track.id, startSeconds: targetPos });
+        this.player.cueVideoById({
+          videoId: track.id,
+          startSeconds: targetPos,
+          suggestedQuality: this.preferredQuality,
+        });
         this.onUnlockNeeded?.(false);
       }
       this.onSyncStatus?.('synced', 'Synced');
@@ -392,13 +511,15 @@ export class SyncPlayer {
     if (state === 3) {
       // Buffering: extend suppression so load/seek buffering never echoes an accidental pause
       this.lastBufferingAt = now;
-      this.suppressLocalEvents(1600);
+      this.suppressLocalEvents(1400);
+      this.applyPreferredQuality();
       this.onSyncStatus?.('syncing', 'Buffering');
       return;
     }
 
     if (state === 1) {
       this.lastPlayingAt = now;
+      this.applyPreferredQuality();
       this.onUnlockNeeded?.(false);
       this.onSyncStatus?.('synced', 'Synced');
     }
@@ -409,7 +530,6 @@ export class SyncPlayer {
     }
 
     if (now < this.suppressEventsUntil) {
-      this.lastUserSeekCheckPos = this.getCurrentTime();
       return;
     }
 
@@ -417,7 +537,6 @@ export class SyncPlayer {
 
     if (state === 1) {
       // Playing triggered inside YouTube iframe.
-      // Never emit onUserSeek from buffering drift here — deliberate seeks use the scrubber bar.
       if (this.canControl) {
         if (!this.targetPlayback.isPlaying) {
           this.onUserPlay?.(pos);
@@ -430,7 +549,7 @@ export class SyncPlayer {
     } else if (state === 2) {
       // Paused inside YouTube iframe
       const recentlyStartedOrBuffered =
-        now - this.lastLoadOrPlayAt < 3800 || now - this.lastBufferingAt < 2200;
+        now - this.lastLoadOrPlayAt < 1800 || now - this.lastBufferingAt < 1200;
 
       if (this.targetPlayback.isPlaying && (recentlyStartedOrBuffered || window.__groicAppInBackground || document.hidden)) {
         // Involuntary mobile/background/buffering pause — NEVER broadcast pause to the room!
@@ -452,7 +571,7 @@ export class SyncPlayer {
           this.onUserPause?.(pos);
         }
       } else if (this.targetPlayback.isPlaying && !document.hidden) {
-        // In host-only mode while visible, gently resync back to host
+        // Guest paused in host-only mode -> show Sync banner or resume
         setTimeout(() => {
           if (this.targetPlayback.isPlaying && this.player?.getPlayerState?.() === 2 && !document.hidden) {
             this.unlockAndSync();
@@ -460,8 +579,6 @@ export class SyncPlayer {
         }, 450);
       }
     }
-
-    this.lastUserSeekCheckPos = pos;
   }
 
   setVolume(val) {
@@ -549,7 +666,7 @@ export class SyncPlayer {
   }
 
   bindAndroidBridge() {
-    // Expose handler so the Kotlin Foreground Service & Chat Notifications can drive the web app
+    // Expose handler so the Kotlin Foreground Service & Notifications can drive the web app
     window.GroicBridge = {
       handleMediaAction: (action) => {
         if (action === 'play' || action === 'pause' || action === 'toggle' || action === 'next' || action === 'prev') {
@@ -558,6 +675,9 @@ export class SyncPlayer {
       },
       openChatTab: () => {
         this.onOpenChatTab?.();
+      },
+      openQueueTab: () => {
+        this.onOpenQueueTab?.();
       },
     };
   }
