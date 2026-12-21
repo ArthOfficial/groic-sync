@@ -300,6 +300,9 @@ const syncPlayer = new SyncPlayer({
   },
 });
 
+let hasCalibratedClock = false;
+let smoothedServerOffset = 0;
+
 async function calibrateClock() {
   if (!socket.connected) return;
   let bestRtt = Infinity;
@@ -322,9 +325,16 @@ async function calibrateClock() {
     }
   }
 
-  if (Number.isFinite(bestRtt)) {
+  if (Number.isFinite(bestRtt) && bestRtt < 1500) {
     currentRttMs = Math.round(bestRtt);
-    syncPlayer.setServerOffset(bestOffset);
+    if (!hasCalibratedClock) {
+      smoothedServerOffset = bestOffset;
+      hasCalibratedClock = true;
+    } else {
+      // Smooth clock updates so mobile ping spikes never trigger sudden seek jumps
+      smoothedServerOffset = smoothedServerOffset * 0.75 + bestOffset * 0.25;
+    }
+    syncPlayer.setServerOffset(smoothedServerOffset);
     if (roomState) {
       socket.emit('member:rtt', currentRttMs);
     }
