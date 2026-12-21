@@ -131,6 +131,8 @@ export class RoomManager {
       queue: [],
       history: [],
       suggestions: [],
+      upNextAuto: null,
+      advancingUid: null,
       members: new Map(),
       messages: [],
     };
@@ -327,6 +329,8 @@ export class RoomManager {
     }
 
     room.currentTrack = track;
+    room.upNextAuto = null;
+    room.advancingUid = null;
     room.playback = {
       isPlaying: true,
       position: track.startSeconds || 0,
@@ -561,15 +565,17 @@ export class RoomManager {
 
     const next = room.queue.shift() || null;
     room.currentTrack = next;
+    room.upNextAuto = null;
+    room.advancingUid = null;
     room.playback = {
       isPlaying: Boolean(next),
-      position: 0,
+      position: next?.startSeconds || 0,
       updatedAt: now,
-      rate: 1,
+      rate: room.playback.rate || 1,
       seekNonce: (room.playback.seekNonce || 0) + 1,
     };
     room.seq++;
-    return { room };
+    return { room, finished };
   }
 
   prevTrack(room, clientId) {
@@ -680,21 +686,40 @@ export class RoomManager {
   }
 
   setAutoplay(room, enabled, clientId) {
-    if (!this.canControl(room, clientId)) return { error: 'Only the host can toggle autoplay' };
+    if (!this.canControl(room, clientId)) return { error: 'Only the host can toggle Autoplay' };
     room.autoplay = Boolean(enabled);
     room.seq++;
     return { room };
+  }
+
+  setUpNextAuto(room, forTrackUid, rawTrack) {
+    if (!room || !room.currentTrack || room.currentTrack.uid !== forTrackUid) return false;
+    const track = rawTrack ? this.sanitizeTrack(rawTrack, 'Autoplay') : null;
+    room.upNextAuto = track;
+    room.seq++;
+    return true;
+  }
+
+  updateTrackDuration(room, trackUid, durationSec) {
+    if (!room || !room.currentTrack || room.currentTrack.uid !== trackUid) return false;
+    const dur = Math.floor(Number(durationSec) || 0);
+    if (dur < 5 || dur > 86400) return false;
+    if (room.currentTrack.durationSec === dur) return false;
+    room.currentTrack.durationSec = dur;
+    return true;
   }
 
   playAutoRelated(room, rawTrack) {
     const track = this.sanitizeTrack(rawTrack, 'Autoplay');
     if (!track) return { error: 'Invalid track' };
     room.currentTrack = track;
+    room.upNextAuto = null;
+    room.advancingUid = null;
     room.playback = {
       isPlaying: true,
       position: 0,
       updatedAt: Date.now(),
-      rate: 1,
+      rate: room.playback.rate || 1,
       seekNonce: (room.playback.seekNonce || 0) + 1,
     };
     room.seq++;
@@ -778,6 +803,7 @@ export class RoomManager {
       },
       queue: room.queue,
       suggestions: room.suggestions,
+      upNextAuto: room.upNextAuto,
       hasHistory: room.history.length > 0,
       members,
       messages: room.messages,

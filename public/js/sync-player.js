@@ -29,6 +29,7 @@ export class SyncPlayer {
     onUserPause,
     onUserSeek,
     onGuestSeekBlocked,
+    onDurationKnown,
     onEnded,
     onMediaAction,
     onOpenChatTab,
@@ -42,6 +43,7 @@ export class SyncPlayer {
     this.onUserPause = onUserPause;
     this.onUserSeek = onUserSeek;
     this.onGuestSeekBlocked = onGuestSeekBlocked;
+    this.onDurationKnown = onDurationKnown;
     this.onEnded = onEnded;
     this.onMediaAction = onMediaAction;
     this.onOpenChatTab = onOpenChatTab;
@@ -61,6 +63,7 @@ export class SyncPlayer {
     this.inRoom = false;
 
     this.loadedVideoId = null;
+    this.reportedDurationUid = null;
     this.lastSeekNonce = -1;
     this.suppressEventsUntil = 0;
     this.lastLoadOrPlayAt = 0;
@@ -540,6 +543,14 @@ export class SyncPlayer {
       this.applyPreferredQuality();
       if (this.activeCatchupRate === this.baseRate) {
         this.setSafePlaybackRate(this.baseRate);
+      }
+      // Report exact YouTube duration back to server so server-side Autoplay always knows track end
+      if (this.currentTrack && this.reportedDurationUid !== this.currentTrack.uid) {
+        const dur = Math.floor(Number(this.player?.getDuration?.()) || 0);
+        if (dur >= 5) {
+          this.reportedDurationUid = this.currentTrack.uid;
+          this.onDurationKnown?.(this.currentTrack.uid, dur);
+        }
       }
       this.onUnlockNeeded?.(false);
       this.onSyncStatus?.('synced', 'Synced');

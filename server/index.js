@@ -117,6 +117,100 @@ function broadcastRoom(room) {
   io.to(room.code).emit('room:state', rooms.serializeRoom(room));
 }
 
+function getRecentTrackIds(room, extraId = null) {
+  const set = new Set();
+  if (extraId) set.add(extraId);
+  if (room.currentTrack?.id) set.add(room.currentTrack.id);
+  for (const h of room.history.slice(-15)) set.add(h.id);
+  for (const q of room.queue) set.add(q.id);
+  return set;
+}
+
+async function pickRecommendedForTrack(room, baseTrack) {
+  if (!baseTrack?.id) return null;
+  const excludeIds = getRecentTrackIds(room, baseTrack.id);
+
+  // 1. Primary: real YouTube watch-page recommendations for the CURRENT track
+  try {
+    const related = await getRelatedVideos(baseTrack.id, 12);
+    const fresh = related.find((r) => !excludeIds.has(r.id));
+    if (fresh) return fresh;
+    if (related[0] && related[0].id !== baseTrack.id) return related[0];
+  } catch {
+    // Fall through to search fallback
+  }
+
+  // 2. Fallback: YouTube search based on current track's artist/title so Autoplay NEVER stalls
+  try {
+    const cleanTitle = String(baseTrack.title || '').replace(/[\(\[\|].*?[\)\]]/g, ' ').trim();
+    const query = `${baseTrack.channel || ''} ${cleanTitle}`.trim().slice(0, 80);
+    if (query) {
+      const results = await searchYouTube(query, 10, { filter: 'songs' });
+      const fresh = results.find((r) => !excludeIds.has(r.id));
+      if (fresh) return fresh;
+    }
+  } catch {
+    // ignore
+  }
+
+  return null;
+}
+
+function prefetchAutoNext(room) {
+  if (!room || !room.currentTrack) return;
+  const trackSnapshot = { ...room.currentTrack };
+  const trackUid = trackSnapshot.uid;
+
+  pickRecommendedForTrack(room, trackSnapshot)
+    .then((rec) => {
+      if (!rec) return;
+      if (rooms.setUpNextAuto(room, trackUid, rec)) {
+        broadcastRoom(room);
+      }
+    })
+    .catch(() => {});
+}
+
+async function advanceWithAutoplay(room, clientId, { fromEnded = false, endedTrackUid = null } = {}) {
+  if (!room || !room.currentTrack) return { ignored: true };
+
+  const currentUid = room.currentTrack.uid;
+  if (fromEnded && endedTrackUid && currentUid !== endedTrackUid) {
+    return { ignored: true };
+  }
+  if (room.advancingUid === currentUid) {
+    return { ignored: true };
+  }
+  room.advancingUid = currentUid;
+
+  const finishedTrack = { ...room.currentTrack };
+  const prefetchedAuto = room.upNextAuto ? { ...room.upNextAuto } : null;
+
+  const res = rooms.nextTrack(room, clientId, {
+    fromEnded,
+    endedTrackUid: currentUid,
+  });
+  if (res.ignored || res.error) {
+    room.advancingUid = null;
+    return res;
+  }
+
+  // If queue became empty and Autoplay is ON (or user explicitly tapped Next), play recommended track for the CURRENT finished song!
+  const shouldAutoPlay = !room.currentTrack && (room.autoplay || !fromEnded);
+  if (shouldAutoPlay) {
+    const candidate = prefetchedAuto || (await pickRecommendedForTrack(room, finishedTrack));
+    if (candidate && !room.currentTrack) {
+      rooms.playAutoRelated(room, candidate);
+    }
+  }
+
+  broadcastRoom(room);
+  if (room.currentTrack) {
+    prefetchAutoNext(room);
+  }
+  return { room };
+}
+
 function getLocalNetworkUrls(port) {
   const urls = [];
   const interfaces = os.networkInterfaces();
@@ -422,6 +516,7 @@ io.on('connection', (socket) => {
     const res = rooms.playNow(ctx.room, payload?.track, ctx.clientId);
     if (res.error) return ack?.({ error: res.error });
     broadcastRoom(ctx.room);
+    prefetchAutoNext(ctx.room);
     ack?.({ ok: true });
   });
 
@@ -433,6 +528,7 @@ io.on('connection', (socket) => {
     });
     if (res.error) return ack?.({ error: res.error });
     broadcastRoom(ctx.room);
+    if (res.mode === 'playing') prefetchAutoNext(ctx.room);
     if (res.mode === 'suggested' && res.suggestion) {
       const member = ctx.room.members.get(ctx.clientId);
       io.to(ctx.room.code).emit('room:suggestion-alert', {
@@ -453,6 +549,7 @@ io.on('connection', (socket) => {
     });
     if (res.error) return ack?.({ error: res.error });
     broadcastRoom(ctx.room);
+    if (res.mode === 'playing') prefetchAutoNext(ctx.room);
     if (res.mode === 'suggested' && res.suggestion) {
       const member = ctx.room.members.get(ctx.clientId);
       io.to(ctx.room.code).emit('room:suggestion-alert', {
@@ -471,6 +568,7 @@ io.on('connection', (socket) => {
     const res = rooms.playFromQueue(ctx.room, payload?.uid, ctx.clientId);
     if (res.error) return ack?.({ error: res.error });
     broadcastRoom(ctx.room);
+    prefetchAutoNext(ctx.room);
     ack?.({ ok: true });
   });
 
@@ -568,25 +666,8 @@ io.on('connection', (socket) => {
   socket.on('player:next', async (_payload, ack) => {
     const ctx = requireContext();
     if (!ctx) return ack?.({ error: 'Not in a room' });
-    const prevTrackId = ctx.room.currentTrack?.id || null;
-    const res = rooms.nextTrack(ctx.room, ctx.clientId, { fromEnded: false });
+    const res = await advanceWithAutoplay(ctx.room, ctx.clientId, { fromEnded: false });
     if (res.error) return ack?.({ error: res.error });
-
-    // If queue was empty when user tapped Next, play a related YouTube track automatically
-    if (!ctx.room.currentTrack && prevTrackId) {
-      try {
-        const related = await getRelatedVideos(prevTrackId, 10);
-        const recentIds = new Set(ctx.room.history.slice(-10).map((t) => t.id));
-        const nextAuto = related.find((r) => !recentIds.has(r.id)) || related[0];
-        if (nextAuto && !ctx.room.currentTrack) {
-          rooms.playAutoRelated(ctx.room, nextAuto);
-        }
-      } catch {
-        // Ignore related lookup failure
-      }
-    }
-
-    broadcastRoom(ctx.room);
     ack?.({ ok: true });
   });
 
@@ -596,40 +677,31 @@ io.on('connection', (socket) => {
     const res = rooms.prevTrack(ctx.room, ctx.clientId);
     if (res.error) return ack?.({ error: res.error });
     broadcastRoom(ctx.room);
+    if (res.action === 'previous') prefetchAutoNext(ctx.room);
     ack?.({ ok: true, action: res.action });
+  });
+
+  socket.on('player:duration', (payload) => {
+    const ctx = requireContext();
+    if (!ctx) return;
+    rooms.updateTrackDuration(ctx.room, payload?.trackUid, payload?.durationSec);
   });
 
   socket.on('player:ended', async (payload) => {
     const ctx = requireContext();
-    if (!ctx) return;
-    // Allow host (or any member in 'everyone' mode, or if host disconnected) to trigger auto-advance
-    const canAdvance =
-      rooms.canControl(ctx.room, ctx.clientId) ||
-      !ctx.room.members.get(ctx.room.hostId)?.online;
-    if (!canAdvance) return;
+    if (!ctx || !ctx.room.currentTrack) return;
 
-    const finishedTrackId = ctx.room.currentTrack?.id || null;
-    const res = rooms.nextTrack(ctx.room, ctx.clientId, {
+    // Allow host/controller immediately, OR any room member once server clock is near track end
+    const isController = rooms.canControl(ctx.room, ctx.clientId);
+    const dur = ctx.room.currentTrack.durationSec || 0;
+    const livePos = rooms.getLivePosition(ctx.room);
+    const nearEnd = dur === 0 || livePos >= dur - 12;
+
+    if (!isController && !nearEnd) return;
+    await advanceWithAutoplay(ctx.room, ctx.room.hostId, {
       fromEnded: true,
       endedTrackUid: payload?.trackUid,
     });
-    if (res.ignored || res.error) return;
-
-    // If queue became empty and Autoplay is enabled, seamlessly play the top related YouTube song
-    if (!ctx.room.currentTrack && ctx.room.autoplay && finishedTrackId) {
-      try {
-        const related = await getRelatedVideos(finishedTrackId, 8);
-        const recentIds = new Set(ctx.room.history.slice(-10).map((t) => t.id));
-        const nextAuto = related.find((r) => !recentIds.has(r.id)) || related[0];
-        if (nextAuto && !ctx.room.currentTrack) {
-          rooms.playAutoRelated(ctx.room, nextAuto);
-        }
-      } catch {
-        // Ignore related lookup failure; room simply stops cleanly
-      }
-    }
-
-    broadcastRoom(ctx.room);
   });
 
   socket.on('room:autoplay', (payload, ack) => {
@@ -638,6 +710,9 @@ io.on('connection', (socket) => {
     const res = rooms.setAutoplay(ctx.room, payload?.enabled, ctx.clientId);
     if (res.error) return ack?.({ error: res.error });
     broadcastRoom(ctx.room);
+    if (ctx.room.autoplay && ctx.room.currentTrack && !ctx.room.upNextAuto) {
+      prefetchAutoNext(ctx.room);
+    }
     ack?.({ ok: true });
   });
 
@@ -702,17 +777,29 @@ io.on('connection', (socket) => {
   });
 });
 
-// Lightweight heartbeat every 5s so devices recover seamlessly from mobile network jitter
+// Lightweight heartbeat every 5s + server-side auto-advance fallback (works even if phones are locked!)
 const syncInterval = setInterval(() => {
   const now = Date.now();
   for (const room of rooms.getActivePlayingRooms()) {
+    const livePos = rooms.getLivePosition(room, now);
+    const dur = room.currentTrack?.durationSec || 0;
+
+    // Server-side safety net: if track reached end + 2s and no client fired ended yet, advance automatically
+    if (dur >= 10 && livePos >= dur + 2 && room.advancingUid !== room.currentTrack.uid) {
+      advanceWithAutoplay(room, room.hostId, {
+        fromEnded: true,
+        endedTrackUid: room.currentTrack.uid,
+      }).catch(() => {});
+      continue;
+    }
+
     io.to(room.code).emit('player:tick', {
       seq: room.seq,
       serverTime: now,
       trackUid: room.currentTrack?.uid || null,
       playback: {
         ...room.playback,
-        livePosition: rooms.getLivePosition(room, now),
+        livePosition: livePos,
       },
     });
   }
