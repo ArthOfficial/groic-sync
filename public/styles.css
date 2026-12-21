@@ -817,34 +817,63 @@ button,
 
 .seek-side-flash {
   position: absolute;
-  top: 50%;
+  top: 44%;
   transform: translateY(-50%);
-  background: rgba(13, 13, 16, 0.8);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(13, 13, 16, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   color: #fff;
   font-size: 14px;
   font-weight: 700;
-  padding: 9px 15px;
+  padding: 9px 16px;
   border-radius: 999px;
   pointer-events: none;
   backdrop-filter: blur(6px);
   font-variant-numeric: tabular-nums;
+  z-index: 5;
 }
 
 .seek-left {
-  left: 14%;
+  left: 10%;
 }
 
 .seek-right {
-  right: 14%;
+  right: 10%;
+}
+
+.video-center-hud {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  margin-bottom: 24px;
+  z-index: 4;
+}
+
+.video-hud-skip {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(13, 13, 16, 0.72);
+  color: #fff;
+  border-radius: 999px;
+  padding: 8px 13px;
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition: transform 100ms var(--ease-out), background 120ms;
+}
+
+.video-hud-skip:active {
+  transform: scale(0.9);
+  background: rgba(255, 90, 54, 0.85);
 }
 
 .video-center-play {
   width: 56px;
   height: 56px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  background: rgba(13, 13, 16, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(13, 13, 16, 0.76);
   color: #fff;
   display: grid;
   place-items: center;
@@ -859,20 +888,31 @@ button,
 }
 
 .video-settings-popover {
-  position: absolute;
-  right: 10px;
-  bottom: 54px;
-  z-index: 8;
-  width: min(264px, calc(100% - 20px));
-  background: rgba(21, 21, 26, 0.96);
+  position: fixed;
+  right: 12px;
+  top: calc(64px + env(safe-area-inset-top, 0px));
+  z-index: 45;
+  width: min(300px, calc(100vw - 24px));
+  max-height: calc(100dvh - 96px);
+  overflow-y: auto;
+  background: rgba(21, 21, 26, 0.98);
   border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  padding: 11px;
+  border-radius: 14px;
+  padding: 13px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65);
-  backdrop-filter: blur(10px);
+  gap: 12px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(12px);
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
 }
 
 .settings-group {
@@ -1211,6 +1251,9 @@ button,
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 9px;
+  flex-shrink: 0;
+  width: 100%;
+  max-width: 100%;
 }
 
 .yt-thumb-wrap {
@@ -1275,17 +1318,12 @@ button,
 
 @media (max-width: 440px) {
   .yt-thumb-wrap {
-    width: 96px;
-    height: 56px;
+    width: 104px;
+    height: 60px;
   }
   .home-live-actions {
     width: 100%;
     justify-content: flex-end;
-  }
-  .track-row,
-  .yt-card {
-    max-width: 100%;
-    overflow: hidden;
   }
   .live-react-strip {
     gap: 4px;
@@ -1297,7 +1335,8 @@ button,
 }
 
 .skeleton-card {
-  height: 82px;
+  height: 84px;
+  flex-shrink: 0;
   border-radius: 12px;
   background: linear-gradient(90deg, var(--surface) 25%, var(--surface-2) 50%, var(--surface) 75%);
   background-size: 200% 100%;
@@ -1714,6 +1753,13 @@ button,
 
 /* ==================== MEDIA ITEM ROWS ==================== */
 
+.scroll-list > *,
+.chat-messages > *,
+.compact-list > *,
+.recent-rooms-stack > * {
+  flex-shrink: 0;
+}
+
 .track-row {
   display: flex;
   align-items: center;
@@ -1722,6 +1768,7 @@ button,
   border: 1px solid var(--border);
   border-radius: 11px;
   padding: 8px;
+  flex-shrink: 0;
 }
 
 .thumb-wrap {
