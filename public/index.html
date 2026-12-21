@@ -25,7 +25,7 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/styles.css?v=14" />
+    <link rel="stylesheet" href="/styles.css?v=15" />
   </head>
   <body>
     <div id="app" class="app-shell">
@@ -236,67 +236,48 @@
                 <div id="yt-player-host" class="yt-player-host"></div>
 
                 <!-- Touch shield blocks YouTube's unsynced native timeline for everyone;
-                     double-tap left/right = synced -10s/+10s; center button = synced Play/Pause -->
+                     double-tap left/right = synced -10s/+10s; tap reveals YouTube-style center HUD -->
                 <div id="video-touch-shield" class="video-touch-shield">
                   <div id="seek-left-flash" class="seek-side-flash seek-left hidden" aria-hidden="true">
                     « 10s
                   </div>
-                  <button
-                    id="video-center-play"
-                    type="button"
-                    class="video-center-play hidden"
-                    aria-label="Play or pause video"
-                    title="Play / Pause"
-                  >
-                    <svg id="center-play-icon" viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
-                      <polygon points="7 4 20 12 7 20 7 4" />
-                    </svg>
-                    <svg id="center-pause-icon" class="hidden" viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
-                      <rect x="6" y="4" width="4" height="16" rx="1" />
-                      <rect x="14" y="4" width="4" height="16" rx="1" />
-                    </svg>
-                  </button>
+                  <div id="video-center-hud" class="video-center-hud hidden">
+                    <button
+                      id="video-back10-btn"
+                      type="button"
+                      class="video-hud-skip"
+                      aria-label="Back 10 seconds"
+                      title="Back 10s"
+                    >
+                      ↺ 10
+                    </button>
+                    <button
+                      id="video-center-play"
+                      type="button"
+                      class="video-center-play"
+                      aria-label="Play or pause video"
+                      title="Play / Pause"
+                    >
+                      <svg id="center-play-icon" viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
+                        <polygon points="7 4 20 12 7 20 7 4" />
+                      </svg>
+                      <svg id="center-pause-icon" class="hidden" viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
+                        <rect x="6" y="4" width="4" height="16" rx="1" />
+                        <rect x="14" y="4" width="4" height="16" rx="1" />
+                      </svg>
+                    </button>
+                    <button
+                      id="video-fwd10-btn"
+                      type="button"
+                      class="video-hud-skip"
+                      aria-label="Forward 10 seconds"
+                      title="Forward 10s"
+                    >
+                      10 ↻
+                    </button>
+                  </div>
                   <div id="seek-right-flash" class="seek-side-flash seek-right hidden" aria-hidden="true">
                     10s »
-                  </div>
-                </div>
-
-                <!-- Settings Popover (Synced Speed + Local Quality) -->
-                <div id="video-settings-popover" class="video-settings-popover hidden" role="dialog" aria-label="Video settings">
-                  <div class="settings-group">
-                    <div class="settings-label">
-                      <span>Autoplay Next Song</span>
-                      <button id="settings-autoplay-btn" type="button" class="pill-btn is-open">
-                        On
-                      </button>
-                    </div>
-                  </div>
-                  <div class="settings-group">
-                    <div class="settings-label">
-                      <span>Playback Speed</span>
-                      <span id="settings-speed-val" class="muted">1×</span>
-                    </div>
-                    <div class="settings-chip-grid" id="speed-options">
-                      <button type="button" class="settings-chip" data-speed="0.5">0.5×</button>
-                      <button type="button" class="settings-chip" data-speed="0.75">0.75×</button>
-                      <button type="button" class="settings-chip active" data-speed="1">1×</button>
-                      <button type="button" class="settings-chip" data-speed="1.25">1.25×</button>
-                      <button type="button" class="settings-chip" data-speed="1.5">1.5×</button>
-                      <button type="button" class="settings-chip" data-speed="2">2×</button>
-                    </div>
-                  </div>
-                  <div class="settings-group">
-                    <div class="settings-label">
-                      <span>My Video Quality</span>
-                      <span class="muted">Your device only</span>
-                    </div>
-                    <div class="settings-chip-grid" id="quality-options">
-                      <button type="button" class="settings-chip" data-quality="small">240p</button>
-                      <button type="button" class="settings-chip" data-quality="medium">360p</button>
-                      <button type="button" class="settings-chip active" data-quality="large">480p</button>
-                      <button type="button" class="settings-chip" data-quality="hd720">720p</button>
-                      <button type="button" class="settings-chip" data-quality="default">Auto</button>
-                    </div>
                   </div>
                 </div>
 
@@ -347,67 +328,48 @@
                 </div>
 
                 <!-- Touch shield blocks YouTube's unsynced native timeline for everyone;
-                     double-tap left/right = synced -10s/+10s; center button = synced Play/Pause -->
+                     double-tap left/right = synced -10s/+10s; tap reveals YouTube-style center HUD -->
                 <div id="video-touch-shield" class="video-touch-shield">
                   <div id="seek-left-flash" class="seek-side-flash seek-left hidden" aria-hidden="true">
                     « 10s
                   </div>
-                  <button
-                    id="video-center-play"
-                    type="button"
-                    class="video-center-play hidden"
-                    aria-label="Play or pause video"
-                    title="Play / Pause"
-                  >
-                    <svg id="center-play-icon" viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
-                      <polygon points="7 4 20 12 7 20 7 4" />
-                    </svg>
-                    <svg id="center-pause-icon" class="hidden" viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
-                      <rect x="6" y="4" width="4" height="16" rx="1" />
-                      <rect x="14" y="4" width="4" height="16" rx="1" />
-                    </svg>
-                  </button>
+                  <div id="video-center-hud" class="video-center-hud hidden">
+                    <button
+                      id="video-back10-btn"
+                      type="button"
+                      class="video-hud-skip"
+                      aria-label="Back 10 seconds"
+                      title="Back 10s"
+                    >
+                      ↺ 10
+                    </button>
+                    <button
+                      id="video-center-play"
+                      type="button"
+                      class="video-center-play"
+                      aria-label="Play or pause video"
+                      title="Play / Pause"
+                    >
+                      <svg id="center-play-icon" viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
+                        <polygon points="7 4 20 12 7 20 7 4" />
+                      </svg>
+                      <svg id="center-pause-icon" class="hidden" viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
+                        <rect x="6" y="4" width="4" height="16" rx="1" />
+                        <rect x="14" y="4" width="4" height="16" rx="1" />
+                      </svg>
+                    </button>
+                    <button
+                      id="video-fwd10-btn"
+                      type="button"
+                      class="video-hud-skip"
+                      aria-label="Forward 10 seconds"
+                      title="Forward 10s"
+                    >
+                      10 ↻
+                    </button>
+                  </div>
                   <div id="seek-right-flash" class="seek-side-flash seek-right hidden" aria-hidden="true">
                     10s »
-                  </div>
-                </div>
-
-                <!-- Settings Popover (Synced Speed + Local Quality) -->
-                <div id="video-settings-popover" class="video-settings-popover hidden" role="dialog" aria-label="Video settings">
-                  <div class="settings-group">
-                    <div class="settings-label">
-                      <span>Autoplay Next Song</span>
-                      <button id="settings-autoplay-btn" type="button" class="pill-btn is-open">
-                        On
-                      </button>
-                    </div>
-                  </div>
-                  <div class="settings-group">
-                    <div class="settings-label">
-                      <span>Playback Speed</span>
-                      <span id="settings-speed-val" class="muted">1×</span>
-                    </div>
-                    <div class="settings-chip-grid" id="speed-options">
-                      <button type="button" class="settings-chip" data-speed="0.5">0.5×</button>
-                      <button type="button" class="settings-chip" data-speed="0.75">0.75×</button>
-                      <button type="button" class="settings-chip active" data-speed="1">1×</button>
-                      <button type="button" class="settings-chip" data-speed="1.25">1.25×</button>
-                      <button type="button" class="settings-chip" data-speed="1.5">1.5×</button>
-                      <button type="button" class="settings-chip" data-speed="2">2×</button>
-                    </div>
-                  </div>
-                  <div class="settings-group">
-                    <div class="settings-label">
-                      <span>My Video Quality</span>
-                      <span class="muted">Your device only</span>
-                    </div>
-                    <div class="settings-chip-grid" id="quality-options">
-                      <button type="button" class="settings-chip" data-quality="small">240p</button>
-                      <button type="button" class="settings-chip" data-quality="medium">360p</button>
-                      <button type="button" class="settings-chip active" data-quality="large">480p</button>
-                      <button type="button" class="settings-chip" data-quality="hd720">720p</button>
-                      <button type="button" class="settings-chip" data-quality="default">Auto</button>
-                    </div>
                   </div>
                 </div>
 
@@ -798,11 +760,52 @@
           </aside>
         </div>
       </div>
+
+      <!-- Floating Video Settings Popover (Autoplay, Synced Speed, Local Quality) — never clipped by video frame -->
+      <div id="video-settings-popover" class="video-settings-popover hidden" role="dialog" aria-label="Video settings">
+        <div class="settings-head">
+          <strong>Player Settings</strong>
+          <button id="settings-close-btn" type="button" class="text-btn" aria-label="Close settings">✕</button>
+        </div>
+        <div class="settings-group">
+          <div class="settings-label">
+            <span>Autoplay Next Song</span>
+            <button id="settings-autoplay-btn" type="button" class="pill-btn is-open">On</button>
+          </div>
+        </div>
+        <div class="settings-group">
+          <div class="settings-label">
+            <span>Playback Speed</span>
+            <span id="settings-speed-val" class="muted">1×</span>
+          </div>
+          <div class="settings-chip-grid" id="speed-options">
+            <button type="button" class="settings-chip" data-speed="0.5">0.5×</button>
+            <button type="button" class="settings-chip" data-speed="0.75">0.75×</button>
+            <button type="button" class="settings-chip active" data-speed="1">1×</button>
+            <button type="button" class="settings-chip" data-speed="1.25">1.25×</button>
+            <button type="button" class="settings-chip" data-speed="1.5">1.5×</button>
+            <button type="button" class="settings-chip" data-speed="2">2×</button>
+          </div>
+        </div>
+        <div class="settings-group">
+          <div class="settings-label">
+            <span>My Video Quality</span>
+            <span class="muted">Your device only</span>
+          </div>
+          <div class="settings-chip-grid" id="quality-options">
+            <button type="button" class="settings-chip" data-quality="small">240p</button>
+            <button type="button" class="settings-chip" data-quality="medium">360p</button>
+            <button type="button" class="settings-chip active" data-quality="large">480p</button>
+            <button type="button" class="settings-chip" data-quality="hd720">720p</button>
+            <button type="button" class="settings-chip" data-quality="default">Auto</button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
     <script src="/socket.io/socket.io.js"></script>
-    <script type="module" src="/js/app.js?v=14"></script>
+    <script type="module" src="/js/app.js?v=15"></script>
   </body>
 </html>

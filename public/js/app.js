@@ -1,4 +1,4 @@
-import { SyncPlayer } from './sync-player.js?v=14';
+import { SyncPlayer } from './sync-player.js?v=15';
 
 const STORAGE_CLIENT_ID = 'groic_client_id';
 const STORAGE_USER_NAME = 'groic_user_name';
@@ -133,7 +133,10 @@ const els = {
   videoTouchShield: $('video-touch-shield'),
   seekLeftFlash: $('seek-left-flash'),
   seekRightFlash: $('seek-right-flash'),
+  videoCenterHud: $('video-center-hud'),
+  videoBack10Btn: $('video-back10-btn'),
   videoCenterPlay: $('video-center-play'),
+  videoFwd10Btn: $('video-fwd10-btn'),
   centerPlayIcon: $('center-play-icon'),
   centerPauseIcon: $('center-pause-icon'),
   videoSettingsPopover: $('video-settings-popover'),
@@ -768,11 +771,11 @@ function applyFullRoomState(state, { forceSeek = false } = {}) {
   els.centerPlayIcon.classList.toggle('hidden', playing);
   els.centerPauseIcon.classList.toggle('hidden', !playing);
 
-  // Show center Play button cleanly whenever track is paused
+  // Show center Play/Pause HUD cleanly whenever track is paused
   if (!hasTrack) {
-    els.videoCenterPlay.classList.add('hidden');
+    els.videoCenterHud.classList.add('hidden');
   } else if (!playing) {
-    els.videoCenterPlay.classList.remove('hidden');
+    els.videoCenterHud.classList.remove('hidden');
   }
 
   // Sync playback speed indicator inside Settings popover
@@ -798,6 +801,8 @@ function applyFullRoomState(state, { forceSeek = false } = {}) {
   els.loopBtn.classList.toggle('is-locked', !allowed);
   els.seekSlider.classList.toggle('is-locked', hasTrack && !allowed);
   els.videoCenterPlay.classList.toggle('is-locked', hasTrack && !allowed);
+  els.videoBack10Btn.classList.toggle('is-locked', hasTrack && !allowed);
+  els.videoFwd10Btn.classList.toggle('is-locked', hasTrack && !allowed);
 
   // Loop mode
   els.loopBtn.classList.toggle('is-active', state.loopMode !== 'off');
@@ -1482,17 +1487,24 @@ els.audioUnlockBtn.addEventListener('click', () => {
   syncPlayer.unlockAndSync();
 });
 
-let centerBtnHideTimer = null;
-function showCenterPlayTemporarily() {
+let centerHudHideTimer = null;
+function showCenterHudTemporarily() {
   if (!roomState?.currentTrack) return;
-  els.videoCenterPlay.classList.remove('hidden');
-  clearTimeout(centerBtnHideTimer);
+  els.videoCenterHud.classList.remove('hidden');
+  clearTimeout(centerHudHideTimer);
   if (roomState.playback?.isPlaying) {
-    centerBtnHideTimer = setTimeout(() => {
+    centerHudHideTimer = setTimeout(() => {
       if (roomState?.playback?.isPlaying) {
-        els.videoCenterPlay.classList.add('hidden');
+        els.videoCenterHud.classList.add('hidden');
       }
-    }, 1800);
+    }, 3000);
+  }
+}
+
+function hideCenterHud() {
+  clearTimeout(centerHudHideTimer);
+  if (roomState?.playback?.isPlaying) {
+    els.videoCenterHud.classList.add('hidden');
   }
 }
 
@@ -1511,7 +1523,36 @@ function showSideSeekFlash(side, totalDelta) {
   clearTimeout(sideFlashTimer);
   sideFlashTimer = setTimeout(() => {
     target.classList.add('hidden');
-  }, 800);
+  }, 850);
+}
+
+function performRelativeSeek(step, side) {
+  if (!roomState?.currentTrack) return;
+  if (!canControl()) {
+    notifyNotHost('seek');
+    return;
+  }
+
+  chainedDelta = chainedSide === side ? chainedDelta + step : step;
+  chainedSide = side;
+  clearTimeout(chainedResetTimer);
+  chainedResetTimer = setTimeout(() => {
+    chainedDelta = 0;
+    chainedSide = null;
+  }, 950);
+
+  const duration = syncPlayer.getDuration();
+  const basePos = syncPlayer.getCurrentTime();
+  const nextPos = Math.max(
+    0,
+    duration > 0 ? Math.min(duration - 1, basePos + step) : basePos + step
+  );
+  showSideSeekFlash(side, chainedDelta);
+  updateTimeLabels(nextPos, duration);
+  if (duration > 0) {
+    els.seekSlider.value = String(Math.min(duration, nextPos));
+  }
+  socket.emit('player:seek', { position: nextPos });
 }
 
 let lastHostNoticeAt = 0;
@@ -1541,20 +1582,36 @@ function toggleRoomPlayPause() {
   socket.emit(pausing ? 'player:pause' : 'player:play', { position: pos }, (res) => {
     if (res?.error) showToast(res.error);
   });
-  showCenterPlayTemporarily();
+  showCenterHudTemporarily();
 }
 
-let lastVideoTapAt = 0;
-let lastVideoTapSide = null;
+let lastTapAt = 0;
+let lastTapSide = null;
 let singleTapTimer = null;
 
-els.videoCenterPlay.addEventListener('click', (e) => {
+els.videoCenterPlay.addEventListener('pointerup', (e) => {
   e.stopPropagation();
   toggleRoomPlayPause();
 });
 
-els.videoTouchShield.addEventListener('click', (e) => {
+els.videoBack10Btn.addEventListener('pointerup', (e) => {
+  e.stopPropagation();
+  performRelativeSeek(-10, 'left');
+  showCenterHudTemporarily();
+});
+
+els.videoFwd10Btn.addEventListener('pointerup', (e) => {
+  e.stopPropagation();
+  performRelativeSeek(10, 'right');
+  showCenterHudTemporarily();
+});
+
+// Use pointerup (works reliably across iOS Safari, Android WebView, and desktop mouse!)
+els.videoTouchShield.addEventListener('pointerup', (e) => {
+  if (e.button && e.button !== 0) return;
+  if (e.target.closest('#video-center-hud')) return;
   if (!roomState?.currentTrack) return;
+
   // Close settings popover if open
   if (!els.videoSettingsPopover.classList.contains('hidden')) {
     els.videoSettingsPopover.classList.add('hidden');
@@ -1564,58 +1621,41 @@ els.videoTouchShield.addEventListener('click', (e) => {
   const now = Date.now();
   const rect = els.videoTouchShield.getBoundingClientRect();
   const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
-  const side = relX < 0.38 ? 'left' : relX > 0.62 ? 'right' : 'center';
+  const side = relX < 0.4 ? 'left' : relX > 0.6 ? 'right' : 'center';
 
-  // Double-tap left (< 38%) = -10s; double-tap right (> 62%) = +10s
-  if (side !== 'center' && lastVideoTapSide === side && now - lastVideoTapAt < 380) {
+  // Double-tap left (< 40%) = -10s; double-tap right (> 60%) = +10s (360ms window; single-tap waits 370ms)
+  if (side !== 'center' && lastTapSide === side && now - lastTapAt < 360) {
     clearTimeout(singleTapTimer);
-    lastVideoTapAt = now;
-    if (!canControl()) {
-      notifyNotHost('seek');
-      return;
-    }
-
-    const step = side === 'right' ? 10 : -10;
-    chainedDelta = chainedSide === side ? chainedDelta + step : step;
-    chainedSide = side;
-    clearTimeout(chainedResetTimer);
-    chainedResetTimer = setTimeout(() => {
-      chainedDelta = 0;
-      chainedSide = null;
-    }, 900);
-
-    const duration = syncPlayer.getDuration();
-    const basePos = syncPlayer.getCurrentTime();
-    const nextPos = Math.max(
-      0,
-      duration > 0 ? Math.min(duration - 1, basePos + step) : basePos + step
-    );
-    showSideSeekFlash(side, chainedDelta);
-    updateTimeLabels(nextPos, duration);
-    socket.emit('player:seek', { position: nextPos });
+    lastTapAt = now;
+    performRelativeSeek(side === 'right' ? 10 : -10, side);
     return;
   }
 
-  lastVideoTapAt = now;
-  lastVideoTapSide = side;
+  lastTapAt = now;
+  lastTapSide = side;
   clearTimeout(singleTapTimer);
 
-  // Single tap: center toggles Play/Pause cleanly; side briefly reveals center Play/Pause button
+  // Single tap on center immediately toggles HUD (or Play/Pause if HUD already visible);
+  // side tap waits 370ms so it NEVER steals a double-tap!
+  const delayMs = side === 'center' ? 0 : 370;
   singleTapTimer = setTimeout(() => {
     if (!roomState?.currentTrack) return;
-    if (side === 'center') {
-      toggleRoomPlayPause();
-    } else if (!canControl()) {
-      notifyNotHost('playback');
+    const hudVisible = !els.videoCenterHud.classList.contains('hidden');
+    if (hudVisible && roomState.playback?.isPlaying) {
+      hideCenterHud();
     } else {
-      showCenterPlayTemporarily();
+      showCenterHudTemporarily();
     }
-  }, 240);
+  }, delayMs);
 });
 
 els.videoSettingsBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   els.videoSettingsPopover.classList.toggle('hidden');
+});
+
+$('settings-close-btn')?.addEventListener('click', () => {
+  els.videoSettingsPopover.classList.add('hidden');
 });
 
 document.addEventListener('click', (e) => {
