@@ -1,4 +1,4 @@
-const CACHE_NAME = 'groic-shell-v4';
+const CACHE_NAME = 'groic-shell-v5';
 const SHELL_ASSETS = [
   '/',
   '/index.html',

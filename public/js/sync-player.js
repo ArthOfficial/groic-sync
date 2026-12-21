@@ -60,6 +60,8 @@ export class SyncPlayer {
     this.lastLoadOrPlayAt = 0;
     this.lastBufferingAt = 0;
     this.lastPlayingAt = 0;
+    this.lastAutoSeekAt = 0;
+    this.activeCatchupRate = 1;
     this.lastUserSeekCheckPos = 0;
     this.autoplayCheckTimer = null;
     this.wakeLock = null;
@@ -88,18 +90,79 @@ export class SyncPlayer {
       if (Date.now() < this.suppressEventsUntil) return;
       const ytState = this.player.getPlayerState?.();
       if (ytState === 2 || ytState === 5) {
-        const targetPos = this.getTargetPosition();
-        this.suppressLocalEvents(1100);
+        this.suppressLocalEvents(1400);
         try {
-          if (Math.abs(this.getCurrentTime() - targetPos) > 1.2) {
-            this.player.seekTo(targetPos, true);
-          }
           this.player.playVideo();
         } catch {
           // ignore
         }
       }
-    }, 1500);
+    }, 2500);
+  }
+
+  setSafePlaybackRate(rate) {
+    if (!this.isReady || !this.player || typeof this.player.setPlaybackRate !== 'function') return;
+    if (this.activeCatchupRate === rate) return;
+    try {
+      this.player.setPlaybackRate(rate);
+      this.activeCatchupRate = rate;
+    } catch {
+      // ignore unsupported rate
+    }
+  }
+
+  reconcileDrift(targetPos, { forceHardSeek = false } = {}) {
+    if (!this.isReady || !this.player || !this.currentTrack) return 'synced';
+
+    const now = Date.now();
+    const actualPos = this.getCurrentTime();
+    const signedDrift = targetPos - actualPos; // positive = behind, negative = ahead
+    const absDrift = Math.abs(signedDrift);
+
+    if (forceHardSeek) {
+      this.setSafePlaybackRate(1);
+      this.lastLoadOrPlayAt = now;
+      this.lastAutoSeekAt = now;
+      this.suppressLocalEvents(2000);
+      this.player.seekTo(targetPos, true);
+      return 'resynced';
+    }
+
+    // Zone 1: < 1.5s drift -> leave buffer completely untouched for smooth playback
+    if (absDrift < 1.5) {
+      if (absDrift < 0.65 && this.activeCatchupRate !== 1) {
+        this.setSafePlaybackRate(1);
+      }
+      return 'synced';
+    }
+
+    // Zone 2: 1.5s to 4.5s drift -> gentle speed nudge (ZERO buffering / ZERO audio hang!)
+    if (absDrift <= 4.5) {
+      const nudge = signedDrift > 0 ? 1.05 : 0.95;
+      this.setSafePlaybackRate(nudge);
+      return 'catching-up';
+    }
+
+    // Zone 3: > 4.5s drift -> hard seek only after 15s cooldown & not right after loading/buffering
+    const canHardSeek =
+      now - this.lastAutoSeekAt > 15_000 &&
+      now - this.lastLoadOrPlayAt > 5000 &&
+      now - this.lastBufferingAt > 4000;
+
+    if (canHardSeek) {
+      this.setSafePlaybackRate(1);
+      this.lastAutoSeekAt = now;
+      this.lastLoadOrPlayAt = now;
+      this.suppressLocalEvents(2200);
+      // Add +0.5s buffer-lead compensation so playback lands in sync after YouTube buffers
+      const leadTarget = this.targetPlayback.isPlaying ? targetPos + 0.5 : targetPos;
+      this.player.seekTo(leadTarget, true);
+      return 'resynced';
+    }
+
+    // While on hard-seek cooldown, still gently nudge playback rate toward target
+    this.setSafePlaybackRate(signedDrift > 0 ? 1.1 : 0.9);
+    return 'catching-up';
   }
 
   async init() {
@@ -216,8 +279,10 @@ export class SyncPlayer {
 
     if (isNewVideo) {
       this.loadedVideoId = track.id;
+      this.activeCatchupRate = 1;
       this.lastLoadOrPlayAt = Date.now();
-      this.suppressLocalEvents(3200);
+      this.lastAutoSeekAt = Date.now();
+      this.suppressLocalEvents(3500);
       if (this.targetPlayback.isPlaying) {
         this.player.loadVideoById({ videoId: track.id, startSeconds: targetPos });
         this.scheduleAutoplayCheck();
@@ -229,37 +294,35 @@ export class SyncPlayer {
       return;
     }
 
-    // Same video — reconcile play/pause state & drift
+    // Same video — reconcile play/pause state & drift smoothly without flushing YouTube's buffer
     const ytState = this.player.getPlayerState?.();
-    const actualPos = this.getCurrentTime();
-    const drift = Math.abs(actualPos - targetPos);
     const shouldSeek = forceSeek || hasNewSeekNonce;
 
     if (this.targetPlayback.isPlaying) {
-      if (shouldSeek || drift > 0.75) {
-        this.lastLoadOrPlayAt = Date.now();
-        this.suppressLocalEvents(1800);
-        this.player.seekTo(targetPos, true);
-      }
+      const outcome = this.reconcileDrift(targetPos, { forceHardSeek: shouldSeek });
       if (ytState !== 1 && ytState !== 3) {
         this.lastLoadOrPlayAt = Date.now();
-        this.suppressLocalEvents(1800);
+        this.suppressLocalEvents(2000);
         this.player.playVideo();
         this.scheduleAutoplayCheck();
       }
+      this.onSyncStatus?.(
+        outcome === 'catching-up' ? 'syncing' : 'synced',
+        outcome === 'resynced' ? 'Resynced' : outcome === 'catching-up' ? 'Syncing' : 'Synced'
+      );
     } else {
+      this.setSafePlaybackRate(1);
       this.onUnlockNeeded?.(false);
       if (ytState === 1 || ytState === 3) {
-        this.suppressLocalEvents(1000);
+        this.suppressLocalEvents(1200);
         this.player.pauseVideo();
       }
-      if (shouldSeek || drift > 0.5) {
-        this.suppressLocalEvents(900);
+      if (shouldSeek || Math.abs(this.getCurrentTime() - targetPos) > 1.2) {
+        this.suppressLocalEvents(1000);
         this.player.seekTo(targetPos, true);
       }
+      this.onSyncStatus?.('synced', 'Paused');
     }
-
-    this.onSyncStatus?.('synced', drift > 0.75 ? 'Resynced' : 'Synced');
   }
 
   applySyncTick(playback, trackUid) {
@@ -276,18 +339,17 @@ export class SyncPlayer {
     }
 
     const targetPos = this.getTargetPosition();
-    const actualPos = this.getCurrentTime();
-    const drift = Math.abs(actualPos - targetPos);
+    const outcome = this.reconcileDrift(targetPos, { forceHardSeek: false });
 
-    if (drift > 0.85) {
-      this.suppressLocalEvents(1000);
-      this.player.seekTo(targetPos, true);
-      this.onSyncStatus?.('syncing', 'Resyncing');
-      setTimeout(() => this.onSyncStatus?.('synced', 'Synced'), 600);
-    } else if (ytState !== 1) {
-      this.suppressLocalEvents(1000);
+    if (ytState !== 1) {
+      this.suppressLocalEvents(1400);
       this.player.playVideo();
       this.scheduleAutoplayCheck();
+    } else if (outcome === 'catching-up') {
+      this.onSyncStatus?.('syncing', 'Syncing');
+    } else if (outcome === 'resynced') {
+      this.onSyncStatus?.('syncing', 'Resyncing');
+      setTimeout(() => this.onSyncStatus?.('synced', 'Synced'), 800);
     } else {
       this.onSyncStatus?.('synced', 'Synced');
     }
@@ -354,13 +416,11 @@ export class SyncPlayer {
     const pos = this.getCurrentTime();
 
     if (state === 1) {
-      // Playing triggered inside YouTube iframe
+      // Playing triggered inside YouTube iframe.
+      // Never emit onUserSeek from buffering drift here — deliberate seeks use the scrubber bar.
       if (this.canControl) {
-        const driftFromTarget = Math.abs(pos - this.getTargetPosition());
         if (!this.targetPlayback.isPlaying) {
           this.onUserPlay?.(pos);
-        } else if (driftFromTarget > 1.8) {
-          this.onUserSeek?.(pos);
         }
       } else if (!this.targetPlayback.isPlaying) {
         // Guest clicked play in host-only mode -> snap back to host paused state
