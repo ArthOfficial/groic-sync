@@ -127,6 +127,7 @@ const els = {
   trackThumb: $('track-thumb'),
   trackTitle: $('track-title'),
   trackMeta: $('track-meta'),
+  qualitySelect: $('quality-select'),
   compactModeBtn: $('compact-mode-btn'),
   wakeLockBtn: $('wake-lock-btn'),
   timeCurrent: $('time-current'),
@@ -154,6 +155,11 @@ const els = {
   searchInput: $('search-input'),
   searchClearBtn: $('search-clear-btn'),
   searchSuggestions: $('search-suggestions'),
+  batchLinkBanner: $('batch-link-banner'),
+  batchBannerTitle: $('batch-banner-title'),
+  batchBannerSub: $('batch-banner-sub'),
+  batchPlayAllBtn: $('batch-play-all-btn'),
+  batchQueueAllBtn: $('batch-queue-all-btn'),
   discoverChips: $('discover-chips'),
   relatedChip: $('related-chip'),
   searchFilterRow: $('search-filter-row'),
@@ -262,6 +268,9 @@ const syncPlayer = new SyncPlayer({
   onUserSeek: (pos) => {
     socket.emit('player:seek', { position: pos });
   },
+  onGuestSeekBlocked: () => {
+    showToast('Timeline locked to host (you can still change your own video quality)');
+  },
   onEnded: (trackUid) => {
     socket.emit('player:ended', { trackUid });
   },
@@ -288,6 +297,9 @@ const syncPlayer = new SyncPlayer({
   },
   onOpenChatTab: () => {
     if (roomState) switchTab('chat');
+  },
+  onOpenQueueTab: () => {
+    if (roomState) switchTab('queue');
   },
   onSyncStatus: (state, label) => {
     els.syncDot.className = 'status-dot';
@@ -428,6 +440,44 @@ socket.on('chat:reaction', (payload) => {
   spawnFloatingReaction(payload);
 });
 
+socket.on('room:suggestion-alert', (payload) => {
+  if (!roomState || !payload?.track) return;
+  if (payload.clientId === clientId) return;
+
+  const by = payload.by || 'Someone';
+  const title = payload.track.title || 'a song';
+  showToast(`Suggested by ${by}: ${title}`);
+
+  const appInBg = Boolean(window.__groicAppInBackground || document.hidden);
+  if (window.GroicAndroid) {
+    if (appInBg || activeTab !== 'queue') {
+      try {
+        if (typeof window.GroicAndroid.showSuggestionNotification === 'function') {
+          window.GroicAndroid.showSuggestionNotification(by, title, roomState.name || 'Groic Room');
+        } else if (typeof window.GroicAndroid.showChatNotification === 'function') {
+          window.GroicAndroid.showChatNotification(
+            `${by} suggested a song`,
+            title,
+            roomState.name || 'Groic Room'
+          );
+        }
+      } catch {
+        // ignore bridge error
+      }
+    }
+  } else if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+    try {
+      new Notification(`${by} suggested a song`, {
+        body: title,
+        icon: '/icon.svg',
+        tag: `groic-sug-${roomState.code}`,
+      });
+    } catch {
+      // ignore
+    }
+  }
+});
+
 // ==================== ROOM LIFECYCLE ====================
 
 function enterRoomView(state) {
@@ -544,9 +594,11 @@ function applyFullRoomState(state, { forceSeek = false } = {}) {
 
 function updateBadges() {
   if (!roomState) return;
-  const qCount = roomState.queue.length + (isHost() ? roomState.suggestions.length : 0);
+  const pendingSuggestions = (roomState.suggestions || []).length;
+  const qCount = roomState.queue.length + pendingSuggestions;
   els.queueBadge.textContent = String(qCount);
   els.queueBadge.classList.toggle('hidden', qCount === 0);
+  els.queueBadge.classList.toggle('tab-badge-orange', pendingSuggestions > 0);
 
   els.chatBadge.textContent = String(unreadChat);
   els.chatBadge.classList.toggle('hidden', unreadChat === 0);
@@ -564,8 +616,14 @@ function renderSearchResults() {
       const actions = allowed
         ? `<button type="button" class="btn btn-primary btn-xs" data-action="play-now" data-idx="${idx}">Play</button>
            <button type="button" class="btn btn-secondary btn-xs" data-action="enqueue" data-idx="${idx}">+ Queue</button>`
-        : `<button type="button" class="btn btn-secondary btn-xs" data-action="enqueue" data-idx="${idx}">Suggest</button>`;
+        : `<button type="button" class="btn btn-suggest btn-xs" data-action="enqueue" data-idx="${idx}">Suggest</button>`;
 
+      const startBadge =
+        item.startSeconds > 0
+          ? `<span class="pill pill-orange" style="margin-left:4px;">Starts ${escapeHtml(
+              formatTime(item.startSeconds)
+            )}</span>`
+          : '';
       const subLine = [item.channel, item.viewsText].filter(Boolean).join(' · ');
 
       return `
@@ -575,7 +633,7 @@ function renderSearchResults() {
             ${item.durationText ? `<span class="duration-tag">${escapeHtml(item.durationText)}</span>` : ''}
           </div>
           <div class="row-info">
-            <div class="row-title">${escapeHtml(item.title)}</div>
+            <div class="row-title">${escapeHtml(item.title)}${startBadge}</div>
             <div class="row-sub">${escapeHtml(subLine)}</div>
           </div>
           <div class="row-actions">${actions}</div>
@@ -621,13 +679,16 @@ function renderQueue() {
   els.suggestionsList.innerHTML = suggestions
     .map((item) => {
       const controls = allowed
-        ? `<button type="button" class="btn btn-primary btn-xs" data-sug-approve="${escapeHtml(item.uid)}">+ Queue</button>
+        ? `<button type="button" class="btn btn-primary btn-xs" data-sug-play="${escapeHtml(item.uid)}">Play</button>
+           <button type="button" class="btn btn-suggest btn-xs" data-sug-approve="${escapeHtml(item.uid)}">+ Queue</button>
            <button type="button" class="btn btn-secondary btn-xs" data-sug-dismiss="${escapeHtml(item.uid)}" aria-label="Dismiss">✕</button>`
-        : `<span class="pill">Waiting for host</span>`;
+        : `<span class="pill pill-orange">Suggested</span>`;
       return `
-        <div class="track-row">
+        <div class="track-row suggestion-row">
           <div class="row-info">
-            <div class="row-title">${escapeHtml(item.title)}</div>
+            <div class="row-title"><span class="pill pill-orange" style="margin-right:6px;">Suggested</span>${escapeHtml(
+              item.title
+            )}</div>
             <div class="row-sub">Suggested by ${escapeHtml(item.addedBy)}</div>
           </div>
           <div class="row-actions">${controls}</div>
@@ -780,6 +841,7 @@ async function loadDiscoverFeed(category = 'trending') {
   activeDiscoverCategory = category;
   setFeedMode(false);
   hideSuggestions();
+  els.batchLinkBanner.classList.add('hidden');
 
   els.discoverChips.querySelectorAll('.chip').forEach((chip) => {
     chip.classList.toggle('active', chip.dataset.category === category);
@@ -882,11 +944,22 @@ async function runYouTubeSearch(rawQuery, { filter = activeSearchFilter } = {}) 
     }
     searchResults = data.items || [];
     if (!searchResults.length) {
+      els.batchLinkBanner.classList.add('hidden');
       els.searchStatus.textContent = `No results found for "${query}".`;
       els.searchResults.innerHTML =
-        '<div class="empty-list">Try another song name or paste a direct YouTube link.</div>';
+        '<div class="empty-list">Try another song name or paste a direct YouTube link or playlist URL.</div>';
       return;
     }
+
+    // Show Play All / Queue All banner for playlists or multiple pasted links
+    if (data.isPlaylist && searchResults.length > 1 && canControl()) {
+      els.batchBannerTitle.textContent = data.playlistTitle || 'YouTube Playlist';
+      els.batchBannerSub.textContent = `${searchResults.length} tracks ready`;
+      els.batchLinkBanner.classList.remove('hidden');
+    } else {
+      els.batchLinkBanner.classList.add('hidden');
+    }
+
     els.searchStatus.classList.add('hidden');
     renderSearchResults();
     els.searchResults.scrollTop = 0;
@@ -1069,6 +1142,13 @@ els.audioUnlockBtn.addEventListener('click', () => {
   syncPlayer.unlockAndSync();
 });
 
+els.qualitySelect.addEventListener('change', () => {
+  const q = els.qualitySelect.value;
+  syncPlayer.setPreferredQuality(q);
+  const label = els.qualitySelect.options[els.qualitySelect.selectedIndex]?.text || q;
+  showToast(`Your video quality set to ${label}`);
+});
+
 els.compactModeBtn.addEventListener('click', () => {
   isCompactMode = !isCompactMode;
   els.playerStage.classList.toggle('is-compact', isCompactMode);
@@ -1248,6 +1328,22 @@ els.searchResults.addEventListener('click', (e) => {
   }
 });
 
+els.batchPlayAllBtn.addEventListener('click', () => {
+  if (!searchResults.length) return;
+  socket.emit('queue:add-batch', { tracks: searchResults, playNow: true }, (res) => {
+    if (res?.error) showToast(res.error);
+    else showToast(`Playing ${res.count} tracks from link`);
+  });
+});
+
+els.batchQueueAllBtn.addEventListener('click', () => {
+  if (!searchResults.length) return;
+  socket.emit('queue:add-batch', { tracks: searchResults, playNow: false }, (res) => {
+    if (res?.error) showToast(res.error);
+    else showToast(`Added ${res.count} tracks to playlist`);
+  });
+});
+
 // Queue & Suggestions actions
 els.autoplayToggleBtn.addEventListener('click', () => {
   if (!roomState || !canControl()) return;
@@ -1259,6 +1355,13 @@ els.autoplayToggleBtn.addEventListener('click', () => {
 });
 
 els.suggestionsList.addEventListener('click', (e) => {
+  const playNow = e.target.closest('[data-sug-play]');
+  if (playNow) {
+    socket.emit('suggestion:approve', { uid: playNow.dataset.sugPlay, playNow: true }, (res) => {
+      if (res?.error) showToast(res.error);
+    });
+    return;
+  }
   const approve = e.target.closest('[data-sug-approve]');
   if (approve) {
     socket.emit('suggestion:approve', { uid: approve.dataset.sugApprove }, (res) => {
@@ -1356,6 +1459,7 @@ document.addEventListener('visibilitychange', () => {
 
 async function bootstrap() {
   els.userNameInput.value = getDefaultName();
+  els.qualitySelect.value = syncPlayer.preferredQuality || 'large';
   renderRecentRooms();
 
   if (window.GroicAndroid) {

@@ -305,6 +305,7 @@ export class RoomManager {
       channel: sanitizeText(rawTrack.channel, 60, 'YouTube'),
       durationSec: Math.max(0, Math.floor(Number(rawTrack.durationSec) || 0)),
       durationText: sanitizeText(rawTrack.durationText, 16, ''),
+      startSeconds: Math.max(0, Math.floor(Number(rawTrack.startSeconds) || 0)),
       thumbnail:
         typeof rawTrack.thumbnail === 'string' && rawTrack.thumbnail.startsWith('https://')
           ? rawTrack.thumbnail
@@ -328,7 +329,7 @@ export class RoomManager {
     room.currentTrack = track;
     room.playback = {
       isPlaying: true,
-      position: 0,
+      position: track.startSeconds || 0,
       updatedAt: Date.now(),
       rate: 1,
       seekNonce: (room.playback.seekNonce || 0) + 1,
@@ -350,9 +351,10 @@ export class RoomManager {
       room.currentTrack = track;
       room.playback = {
         isPlaying: true,
-        position: 0,
+        position: track.startSeconds || 0,
         updatedAt: Date.now(),
         rate: 1,
+        seekNonce: (room.playback.seekNonce || 0) + 1,
       };
       room.seq++;
       this.pushSystemMessage(room, `${member?.name || 'Someone'} started "${track.title}"`);
@@ -372,6 +374,53 @@ export class RoomManager {
     return { room, mode: 'queued' };
   }
 
+  addBatch(room, rawTracks, clientId, { playNow = false } = {}) {
+    if (!Array.isArray(rawTracks) || !rawTracks.length) {
+      return { error: 'No tracks provided' };
+    }
+    if (!this.canControl(room, clientId)) {
+      // Guest suggesting first track of pasted list
+      return this.suggestTrack(room, rawTracks[0], clientId);
+    }
+    const member = room.members.get(clientId);
+    const valid = rawTracks
+      .map((t) => this.sanitizeTrack(t, member?.name))
+      .filter(Boolean)
+      .slice(0, 30);
+
+    if (!valid.length) return { error: 'No valid YouTube tracks found' };
+
+    const shouldStartFirst = playNow || !room.currentTrack;
+    let remaining = valid;
+
+    if (shouldStartFirst) {
+      const [first, ...rest] = valid;
+      if (room.currentTrack) {
+        room.history.push(room.currentTrack);
+        if (room.history.length > MAX_HISTORY) room.history.shift();
+      }
+      room.currentTrack = first;
+      room.playback = {
+        isPlaying: true,
+        position: first.startSeconds || 0,
+        updatedAt: Date.now(),
+        rate: 1,
+        seekNonce: (room.playback.seekNonce || 0) + 1,
+      };
+      remaining = rest;
+    }
+
+    const slotsLeft = Math.max(0, MAX_QUEUE - room.queue.length);
+    const toQueue = remaining.slice(0, slotsLeft);
+    room.queue.push(...toQueue);
+    room.seq++;
+    this.pushSystemMessage(
+      room,
+      `${member?.name || 'Someone'} added ${valid.length} ${valid.length === 1 ? 'track' : 'tracks'} from link`
+    );
+    return { room, count: valid.length, mode: shouldStartFirst ? 'playing' : 'queued' };
+  }
+
   suggestTrack(room, rawTrack, clientId) {
     const member = room.members.get(clientId);
     if (!member) return { error: 'Not in room' };
@@ -383,7 +432,7 @@ export class RoomManager {
     room.suggestions.push(track);
     room.seq++;
     this.pushSystemMessage(room, `${member.name} suggested "${track.title}"`);
-    return { room, mode: 'suggested' };
+    return { room, mode: 'suggested', suggestion: track };
   }
 
   approveSuggestion(room, uid, clientId, { playNow = false } = {}) {

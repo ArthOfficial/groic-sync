@@ -249,6 +249,18 @@
                   <div id="track-meta" class="track-meta">Pick a song from Search to begin</div>
                 </div>
                 <div class="deck-toggles">
+                  <select
+                    id="quality-select"
+                    class="quality-select"
+                    aria-label="My video quality (local only)"
+                    title="My video quality (only changes for your device)"
+                  >
+                    <option value="small">240p</option>
+                    <option value="medium">360p</option>
+                    <option value="large" selected>480p</option>
+                    <option value="hd720">720p</option>
+                    <option value="default">Auto</option>
+                  </select>
                   <button
                     id="compact-mode-btn"
                     type="button"
@@ -414,7 +426,7 @@
                     <input
                       id="search-input"
                       type="search"
-                      placeholder="Search YouTube songs or paste link..."
+                      placeholder="Search YouTube or paste song / playlist URL..."
                       autocomplete="off"
                       enterkeyhint="search"
                     />
@@ -432,6 +444,21 @@
                   </button>
                 </form>
                 <div id="search-suggestions" class="suggest-dropdown hidden" role="listbox"></div>
+              </div>
+
+              <div id="batch-link-banner" class="batch-banner hidden">
+                <div class="batch-banner-info">
+                  <strong id="batch-banner-title">YouTube Playlist</strong>
+                  <span id="batch-banner-sub" class="muted"></span>
+                </div>
+                <div class="row-actions">
+                  <button id="batch-play-all-btn" type="button" class="btn btn-primary btn-xs">
+                    Play All
+                  </button>
+                  <button id="batch-queue-all-btn" type="button" class="btn btn-secondary btn-xs">
+                    + Queue All
+                  </button>
+                </div>
               </div>
 
               <div id="discover-chips" class="chip-row quick-chips" aria-label="YouTube music feed">

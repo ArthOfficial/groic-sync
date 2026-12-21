@@ -8,6 +8,7 @@ import { Server } from 'socket.io';
 import { RoomManager, normalizeRoomCode } from './rooms.js';
 import {
   searchYouTube,
+  resolveYouTubeLinks,
   suggestYouTube,
   discoverYouTube,
   getRelatedVideos,
@@ -195,19 +196,30 @@ app.get('/api/search', async (req, res) => {
   if (!q) {
     return res.json({ query: '', items: [] });
   }
-  if (q.length > 200) {
+  if (q.length > 2000) {
     return res.status(400).json({ error: 'Search query too long' });
   }
 
   try {
+    const resolved = await resolveYouTubeLinks(q);
+    if (resolved && resolved.items.length > 0) {
+      return res.json({
+        query: q,
+        filter,
+        isDirectLink: true,
+        isPlaylist: Boolean(resolved.isPlaylist),
+        playlistTitle: resolved.playlistTitle || '',
+        items: resolved.items,
+      });
+    }
     const items = await searchYouTube(q, 18, { filter });
-    res.json({ query: q, filter, items });
+    res.json({ query: q, filter, isDirectLink: false, isPlaylist: false, items });
   } catch (err) {
     console.error('[search] failed:', err?.message || err);
     const directId = extractVideoId(q);
     if (directId) {
       const meta = await getVideoMeta(directId);
-      return res.json({ query: q, items: [meta] });
+      return res.json({ query: q, isDirectLink: true, isPlaylist: false, items: [meta] });
     }
     res.status(502).json({
       error: 'YouTube search is temporarily unavailable. You can still paste any YouTube link directly.',
@@ -386,7 +398,36 @@ io.on('connection', (socket) => {
     });
     if (res.error) return ack?.({ error: res.error });
     broadcastRoom(ctx.room);
+    if (res.mode === 'suggested' && res.suggestion) {
+      const member = ctx.room.members.get(ctx.clientId);
+      io.to(ctx.room.code).emit('room:suggestion-alert', {
+        track: res.suggestion,
+        by: member?.name || 'Someone',
+        clientId: ctx.clientId,
+        roomName: ctx.room.name,
+      });
+    }
     ack?.({ ok: true, mode: res.mode });
+  });
+
+  socket.on('queue:add-batch', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.addBatch(ctx.room, payload?.tracks, ctx.clientId, {
+      playNow: Boolean(payload?.playNow),
+    });
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    if (res.mode === 'suggested' && res.suggestion) {
+      const member = ctx.room.members.get(ctx.clientId);
+      io.to(ctx.room.code).emit('room:suggestion-alert', {
+        track: res.suggestion,
+        by: member?.name || 'Someone',
+        clientId: ctx.clientId,
+        roomName: ctx.room.name,
+      });
+    }
+    ack?.({ ok: true, mode: res.mode, count: res.count || 1 });
   });
 
   socket.on('queue:play-item', (payload, ack) => {
