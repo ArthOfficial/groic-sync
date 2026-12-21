@@ -271,11 +271,14 @@ app.get('/api/rooms/preview', (req, res) => {
   for (const code of rawCodes) {
     const room = rooms.getRoom(code);
     if (!room) continue;
+    const memberCount = rooms.getOnlineMemberCount(room);
+    // Only return rooms that are currently active with at least 1 listener inside
+    if (memberCount <= 0) continue;
     previews.push({
       exists: true,
       code: room.code,
       name: room.name,
-      memberCount: rooms.getOnlineMemberCount(room),
+      memberCount,
       controlMode: room.controlMode,
       isPlaying: Boolean(room.currentTrack && room.playback.isPlaying),
       currentTrack: room.currentTrack

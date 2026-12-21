@@ -30,6 +30,8 @@ html {
   overscroll-behavior: none;
   background: var(--bg);
   color: var(--text);
+  overflow-x: hidden;
+  max-width: 100%;
 }
 
 body {
@@ -39,6 +41,8 @@ body {
   color: var(--text);
   line-height: 1.45;
   overscroll-behavior: none;
+  overflow-x: hidden;
+  max-width: 100%;
 }
 
 input,
@@ -472,12 +476,14 @@ button,
 .home-live-banner {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
   background: linear-gradient(135deg, rgba(255, 90, 54, 0.14) 0%, rgba(21, 21, 26, 0.98) 65%);
   border: 1px solid rgba(255, 90, 54, 0.48);
   border-radius: var(--radius);
-  padding: 12px 14px;
+  padding: 12px;
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+  max-width: 100%;
 }
 
 .home-live-thumb {
@@ -617,22 +623,26 @@ button,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px;
+  gap: 6px;
+  padding: calc(6px + env(safe-area-inset-top, 0px)) 8px 6px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .room-header-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  flex: 1;
   min-width: 0;
 }
 
 .room-heading {
   min-width: 0;
+  flex: 1;
 }
 
 .room-title {
@@ -690,8 +700,18 @@ button,
 .room-header-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
+}
+
+.room-header-right .pill-btn {
+  padding: 6px 8px;
+  font-size: 11.5px;
+}
+
+.room-header-right .btn-sm {
+  padding: 7px 10px;
+  font-size: 12px;
 }
 
 .pill-btn {
@@ -745,7 +765,7 @@ button,
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
-  max-height: 36dvh;
+  max-height: 30dvh;
   margin: 0 auto;
   overflow: hidden;
   background: #000;
@@ -1253,6 +1273,29 @@ button,
   flex-wrap: wrap;
 }
 
+@media (max-width: 440px) {
+  .yt-thumb-wrap {
+    width: 96px;
+    height: 56px;
+  }
+  .home-live-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .track-row,
+  .yt-card {
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .live-react-strip {
+    gap: 4px;
+  }
+  .live-react-btn {
+    height: 32px;
+    font-size: 15px;
+  }
+}
+
 .skeleton-card {
   height: 82px;
   border-radius: 12px;
@@ -1369,11 +1412,13 @@ button,
 /* ==================== TRANSPORT DECK ==================== */
 
 .transport-deck {
-  padding: 10px 14px 10px;
+  padding: 8px 10px;
   background: var(--surface);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .now-playing-row {
@@ -1617,13 +1662,24 @@ button,
 
 .search-bar {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
+  max-width: 100%;
+}
+
+.search-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
 }
 
 .search-bar input {
   flex: 1;
-  padding: 9px 12px;
+  min-width: 0;
+  padding: 9px 32px 9px 30px;
 }
 
 .quick-chips {

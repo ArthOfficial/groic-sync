@@ -1,4 +1,4 @@
-import { SyncPlayer } from './sync-player.js?v=13';
+import { SyncPlayer } from './sync-player.js?v=14';
 
 const STORAGE_CLIENT_ID = 'groic_client_id';
 const STORAGE_USER_NAME = 'groic_user_name';
@@ -152,7 +152,6 @@ const els = {
   trackThumb: $('track-thumb'),
   trackTitle: $('track-title'),
   trackMeta: $('track-meta'),
-  qualitySelect: $('quality-select'),
   fullscreenBtn: $('fullscreen-btn'),
   compactModeBtn: $('compact-mode-btn'),
   wakeLockBtn: $('wake-lock-btn'),
@@ -301,12 +300,12 @@ function updateHomeLiveBanner() {
     return;
   }
 
-  // Priority 2: Not currently connected, but a recently joined room is STILL live on the server
+  // Priority 2: Not currently connected, but a recently joined room is STILL active (has >= 1 person inside)
   const recents = getSavedRecentRooms();
   let liveCandidate = null;
   for (const r of recents) {
     const preview = liveRecentPreviews.get(r.code);
-    if (preview && preview.exists) {
+    if (preview && preview.exists && preview.memberCount > 0) {
       liveCandidate = preview;
       if (preview.currentTrack) break;
     }
@@ -317,7 +316,7 @@ function updateHomeLiveBanner() {
     els.homeLiveBanner.classList.remove('hidden');
     els.homeLiveBanner.dataset.mode = 'rejoin';
     els.homeLiveBanner.dataset.code = liveCandidate.code;
-    els.homeLivePill.textContent = liveCandidate.isPlaying ? 'Still Playing' : 'Recent Room Live';
+    els.homeLivePill.textContent = liveCandidate.isPlaying ? 'Still Playing' : 'Active Room';
     els.homeLivePill.className = liveCandidate.isPlaying ? 'pill pill-live' : 'pill pill-accent';
     els.homeLiveRoom.textContent = `${liveCandidate.name} · ${liveCandidate.code}`;
     els.homeLiveSong.textContent = track ? track.title : 'Room is active — tap Rejoin';
@@ -338,78 +337,56 @@ function updateHomeLiveBanner() {
     return;
   }
 
-  // Priority 3: Show most recent room shortcut even if idle/offline
-  if (recents.length > 0 && recents[0].lastTrack) {
-    const r = recents[0];
-    els.homeLiveBanner.classList.remove('hidden');
-    els.homeLiveBanner.dataset.mode = 'rejoin';
-    els.homeLiveBanner.dataset.code = r.code;
-    els.homeLivePill.textContent = 'Recent Room';
-    els.homeLivePill.className = 'pill';
-    els.homeLiveRoom.textContent = `${r.name} · ${r.code}`;
-    els.homeLiveSong.textContent = r.lastTrack.title;
-    els.homeLiveSub.textContent = 'Tap to check & rejoin room';
-    if (r.lastTrack.thumbnail) {
-      els.homeLiveThumb.src = r.lastTrack.thumbnail;
-      els.homeLiveThumb.classList.remove('hidden');
-    } else {
-      els.homeLiveThumb.classList.add('hidden');
-    }
-    els.homeLiveToggleBtn.classList.add('hidden');
-    els.homeLiveOpenBtn.textContent = 'Rejoin';
-    els.homeLiveLeaveBtn.classList.add('hidden');
-    return;
-  }
-
+  // Hide banner when no recent room is active
   els.homeLiveBanner.classList.add('hidden');
 }
 
 function renderRecentRooms() {
   const list = getSavedRecentRooms();
-  if (!list.length) {
+  // Only show rooms that are currently active & joinable (at least 1 person inside or currently joined)
+  const activeOnly = list.filter((r) => {
+    const isActive = Boolean(roomState && roomState.code === r.code);
+    const live = liveRecentPreviews.get(r.code);
+    return isActive || Boolean(live && live.exists && live.memberCount > 0);
+  });
+
+  if (!activeOnly.length) {
     els.recentRoomsWrap.classList.add('hidden');
+    els.recentRoomsList.innerHTML = '';
     updateHomeLiveBanner();
     return;
   }
+
   els.recentRoomsWrap.classList.remove('hidden');
-  els.recentRoomsList.innerHTML = list
+  els.recentRoomsList.innerHTML = activeOnly
     .map((r) => {
       const live = liveRecentPreviews.get(r.code);
       const isActive = Boolean(roomState && roomState.code === r.code);
-      const track = isActive ? roomState.currentTrack : live?.currentTrack || r.lastTrack;
-      const isOnline = isActive || Boolean(live?.exists);
+      const track = isActive ? roomState.currentTrack : live?.currentTrack;
       const badge = isActive
         ? '<span class="pill pill-live">Joined</span>'
         : live?.isPlaying
         ? '<span class="pill pill-live">Playing</span>'
-        : live?.exists
-        ? '<span class="pill pill-accent">Live</span>'
-        : '';
+        : '<span class="pill pill-accent">Active</span>';
 
       const subText = isActive
         ? track
           ? `Playing: ${track.title}`
           : 'Connected now'
-        : live?.exists
-        ? track
-          ? `${live.memberCount} online · ${track.title}`
-          : `${live.memberCount} online · Tap to rejoin`
         : track
-        ? `Last played: ${track.title}`
-        : 'Tap to rejoin';
+        ? `${live.memberCount} online · ${track.title}`
+        : `${live.memberCount} online · Tap to rejoin`;
 
       const thumbHtml = track?.thumbnail
         ? `<img class="recent-room-thumb" src="${escapeHtml(track.thumbnail)}" alt="" loading="lazy" />`
         : '';
 
       return `
-        <button type="button" class="recent-room-card ${isOnline ? 'is-live' : ''}" data-recent-code="${escapeHtml(
-          r.code
-        )}">
+        <button type="button" class="recent-room-card is-live" data-recent-code="${escapeHtml(r.code)}">
           ${thumbHtml}
           <div class="recent-room-info">
             <div class="recent-room-title">
-              <span>${escapeHtml(r.name)}</span>
+              <span>${escapeHtml(live?.name || r.name)}</span>
               <span class="muted">${escapeHtml(r.code)}</span>
               ${badge}
             </div>
@@ -1666,7 +1643,6 @@ els.speedOptions.addEventListener('click', (e) => {
 });
 
 function syncQualityUI(q) {
-  els.qualitySelect.value = q;
   els.qualityOptions.querySelectorAll('[data-quality]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.quality === q);
   });
@@ -1690,14 +1666,6 @@ els.fullscreenBtn.addEventListener('click', () => {
   } else if (target.webkitRequestFullscreen) {
     target.webkitRequestFullscreen();
   }
-});
-
-els.qualitySelect.addEventListener('change', () => {
-  const q = els.qualitySelect.value;
-  syncPlayer.setPreferredQuality(q);
-  syncQualityUI(q);
-  const label = els.qualitySelect.options[els.qualitySelect.selectedIndex]?.text || q;
-  showToast(`Your video quality set to ${label}`);
 });
 
 els.compactModeBtn.addEventListener('click', () => {
