@@ -81,7 +81,9 @@ class MainActivity : AppCompatActivity() {
             settings.mediaPlaybackRequiresUserGesture = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             settings.allowFileAccess = false
-            settings.cacheMode = WebSettings.LOAD_DEFAULT
+            // Always fetch the latest Groic web UI instead of serving stale cached HTML/JS
+            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            clearCache(true)
             // Clean Chrome mobile UA (without '; wv') so YouTube embeds & sign-in work properly
             settings.userAgentString = settings.userAgentString.replace("; wv", "")
 

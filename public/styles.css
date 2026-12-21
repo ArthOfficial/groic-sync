@@ -656,15 +656,20 @@ button,
   backdrop-filter: blur(6px);
 }
 
-/* Synchronized App Timeline Overlay directly on the bottom of the video frame */
+/* Synchronized App Timeline Overlay directly at the bottom of the video frame (replaces YouTube's bar) */
 .video-timeline-overlay {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 4;
-  padding: 22px 10px 8px;
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.45) 62%, transparent 100%);
+  z-index: 5;
+  padding: 24px 10px 8px;
+  background: linear-gradient(
+    to top,
+    rgba(13, 13, 16, 0.96) 0%,
+    rgba(13, 13, 16, 0.78) 58%,
+    transparent 100%
+  );
   display: flex;
   flex-direction: column;
   gap: 5px;
