@@ -118,7 +118,9 @@ const els = {
   shareRoomBtn: $('share-room-btn'),
 
   playerStage: $('player-stage'),
-  guestPlayerLock: $('guest-player-lock'),
+  videoTouchShield: $('video-touch-shield'),
+  seekFlash: $('seek-flash'),
+  videoTimelineOverlay: $('video-timeline-overlay'),
   emptyStage: $('empty-stage'),
   emptySearchCta: $('empty-search-cta'),
   audioUnlockOverlay: $('audio-unlock-overlay'),
@@ -133,7 +135,7 @@ const els = {
   compactModeBtn: $('compact-mode-btn'),
   wakeLockBtn: $('wake-lock-btn'),
   timeCurrent: $('time-current'),
-  timeDuration: $('time-duration'),
+  timeRemaining: $('time-remaining'),
   seekSlider: $('seek-slider'),
   loopBtn: $('loop-btn'),
   loopBadge: $('loop-badge'),
@@ -556,9 +558,9 @@ function applyFullRoomState(state, { forceSeek = false } = {}) {
   els.playIcon.classList.toggle('hidden', playing);
   els.pauseIcon.classList.toggle('hidden', !playing);
 
-  // Permission-gated buttons & guest YouTube IFrame interaction lock
+  // Permission-gated buttons & on-video synced timeline overlay
   const allowed = canControl();
-  els.guestPlayerLock.classList.toggle('hidden', !hasTrack || allowed);
+  els.videoTimelineOverlay.classList.toggle('hidden', !hasTrack);
   els.playPauseBtn.disabled = !hasTrack || !allowed;
   els.prevBtn.disabled = !hasTrack || !allowed;
   els.nextBtn.disabled = !hasTrack || !allowed;
@@ -974,13 +976,28 @@ async function runYouTubeSearch(rawQuery, { filter = activeSearchFilter } = {}) 
 
 // ==================== PROGRESS BAR LOOP ====================
 
+function updateSeekVisualFill(current, duration) {
+  const pct = duration > 0 ? Math.max(0, Math.min(100, (current / duration) * 100)) : 0;
+  els.seekSlider.style.background = `linear-gradient(to right, var(--accent) 0%, var(--accent) ${pct}%, rgba(255,255,255,0.28) ${pct}%, rgba(255,255,255,0.28) 100%)`;
+}
+
+function updateTimeLabels(current, duration) {
+  els.timeCurrent.textContent = formatTime(current);
+  if (duration > 0) {
+    const remaining = Math.max(0, duration - current);
+    els.timeRemaining.textContent = `-${formatTime(remaining)} / ${formatTime(duration)}`;
+  } else {
+    els.timeRemaining.textContent = roomState?.currentTrack?.durationText || 'LIVE';
+  }
+  updateSeekVisualFill(current, duration);
+}
+
 setInterval(() => {
   if (!roomState || !roomState.currentTrack || isSeekingLocally) return;
   const duration = syncPlayer.getDuration();
   const current = syncPlayer.getCurrentTime();
 
-  els.timeCurrent.textContent = formatTime(current);
-  els.timeDuration.textContent = duration > 0 ? formatTime(duration) : roomState.currentTrack.durationText || '0:00';
+  updateTimeLabels(current, duration);
   if (duration > 0) {
     els.seekSlider.max = String(Math.floor(duration));
     els.seekSlider.value = String(Math.min(duration, current));
@@ -1145,13 +1162,60 @@ els.audioUnlockBtn.addEventListener('click', () => {
   syncPlayer.unlockAndSync();
 });
 
+let seekFlashTimer = null;
+function showSeekFlash(text) {
+  els.seekFlash.textContent = text;
+  els.seekFlash.classList.remove('hidden');
+  clearTimeout(seekFlashTimer);
+  seekFlashTimer = setTimeout(() => {
+    els.seekFlash.classList.add('hidden');
+  }, 750);
+}
+
+let lastVideoTapAt = 0;
+let singleTapTimer = null;
 let lastGuestLockHintAt = 0;
-els.guestPlayerLock.addEventListener('click', () => {
+
+els.videoTouchShield.addEventListener('click', (e) => {
+  if (!roomState?.currentTrack) return;
   const now = Date.now();
-  if (now - lastGuestLockHintAt > 2500) {
-    lastGuestLockHintAt = now;
-    showToast('Host-only mode: timeline is locked to host (change your quality or volume below)');
+
+  if (!canControl()) {
+    if (now - lastGuestLockHintAt > 2500) {
+      lastGuestLockHintAt = now;
+      showToast('Host-only mode: timeline is locked to host (change your quality or volume below)');
+    }
+    return;
   }
+
+  const rect = els.videoTouchShield.getBoundingClientRect();
+  const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+
+  // Double-tap left (< 35%) = synced -10s; double-tap right (> 65%) = synced +10s
+  if (now - lastVideoTapAt < 300 && (relX < 0.35 || relX > 0.65)) {
+    clearTimeout(singleTapTimer);
+    lastVideoTapAt = 0;
+    const delta = relX > 0.65 ? 10 : -10;
+    const duration = syncPlayer.getDuration();
+    const nextPos = Math.max(
+      0,
+      duration > 0 ? Math.min(duration - 1, syncPlayer.getCurrentTime() + delta) : syncPlayer.getCurrentTime() + delta
+    );
+    showSeekFlash(delta > 0 ? '+10s' : '-10s');
+    updateTimeLabels(nextPos, duration);
+    socket.emit('player:seek', { position: nextPos });
+    return;
+  }
+
+  lastVideoTapAt = now;
+  clearTimeout(singleTapTimer);
+  singleTapTimer = setTimeout(() => {
+    if (!roomState?.currentTrack || !canControl()) return;
+    const pos = syncPlayer.getCurrentTime();
+    const pausing = roomState.playback.isPlaying;
+    showSeekFlash(pausing ? 'Paused' : 'Playing');
+    socket.emit(pausing ? 'player:pause' : 'player:play', { position: pos });
+  }, 260);
 });
 
 els.fullscreenBtn.addEventListener('click', () => {
@@ -1230,13 +1294,15 @@ els.loopBtn.addEventListener('click', () => {
 
 els.seekSlider.addEventListener('input', () => {
   isSeekingLocally = true;
-  els.timeCurrent.textContent = formatTime(els.seekSlider.value);
+  const val = Number(els.seekSlider.value) || 0;
+  updateTimeLabels(val, syncPlayer.getDuration());
 });
 
 els.seekSlider.addEventListener('change', () => {
   isSeekingLocally = false;
   if (!canControl()) return;
   const target = Number(els.seekSlider.value) || 0;
+  updateTimeLabels(target, syncPlayer.getDuration());
   socket.emit('player:seek', { position: target }, (res) => {
     if (res?.error) showToast(res.error);
   });
