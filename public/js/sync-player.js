@@ -54,6 +54,9 @@ export class SyncPlayer {
 
     this.loadedVideoId = null;
     this.suppressEventsUntil = 0;
+    this.lastLoadOrPlayAt = 0;
+    this.lastBufferingAt = 0;
+    this.lastPlayingAt = 0;
     this.lastUserSeekCheckPos = 0;
     this.autoplayCheckTimer = null;
     this.wakeLock = null;
@@ -204,7 +207,8 @@ export class SyncPlayer {
 
     if (isNewVideo) {
       this.loadedVideoId = track.id;
-      this.suppressLocalEvents(1800);
+      this.lastLoadOrPlayAt = Date.now();
+      this.suppressLocalEvents(3200);
       if (this.targetPlayback.isPlaying) {
         this.player.loadVideoById({ videoId: track.id, startSeconds: targetPos });
         this.scheduleAutoplayCheck();
@@ -223,11 +227,13 @@ export class SyncPlayer {
 
     if (this.targetPlayback.isPlaying) {
       if (forceSeek || drift > 0.75) {
-        this.suppressLocalEvents(1100);
+        this.lastLoadOrPlayAt = Date.now();
+        this.suppressLocalEvents(1800);
         this.player.seekTo(targetPos, true);
       }
       if (ytState !== 1 && ytState !== 3) {
-        this.suppressLocalEvents(1100);
+        this.lastLoadOrPlayAt = Date.now();
+        this.suppressLocalEvents(1800);
         this.player.playVideo();
         this.scheduleAutoplayCheck();
       }
@@ -309,7 +315,18 @@ export class SyncPlayer {
 
   handleYTStateChange(event) {
     const state = event?.data;
+    const now = Date.now();
+
+    if (state === 3) {
+      // Buffering: extend suppression so load/seek buffering never echoes an accidental pause
+      this.lastBufferingAt = now;
+      this.suppressLocalEvents(1600);
+      this.onSyncStatus?.('syncing', 'Buffering');
+      return;
+    }
+
     if (state === 1) {
+      this.lastPlayingAt = now;
       this.onUnlockNeeded?.(false);
       this.onSyncStatus?.('synced', 'Synced');
     }
@@ -319,7 +336,7 @@ export class SyncPlayer {
       return;
     }
 
-    if (Date.now() < this.suppressEventsUntil) {
+    if (now < this.suppressEventsUntil) {
       this.lastUserSeekCheckPos = this.getCurrentTime();
       return;
     }
@@ -342,17 +359,25 @@ export class SyncPlayer {
       }
     } else if (state === 2) {
       // Paused inside YouTube iframe
-      if (this.canControl) {
-        // Ignore involuntary pause inside Android background WebView; let watchdog resume it
-        if (window.GroicAndroid && window.__groicAppInBackground && this.targetPlayback.isPlaying) {
-          this.suppressLocalEvents(1000);
+      const recentlyStartedOrBuffered =
+        now - this.lastLoadOrPlayAt < 3800 || now - this.lastBufferingAt < 2200;
+
+      if (this.targetPlayback.isPlaying && (recentlyStartedOrBuffered || window.__groicAppInBackground || document.hidden)) {
+        // Involuntary mobile/background/buffering pause — NEVER broadcast pause to the room!
+        if (window.GroicAndroid) {
+          this.suppressLocalEvents(1200);
           try {
             this.player.playVideo();
           } catch {
             // ignore
           }
-          return;
+        } else if (!document.hidden) {
+          this.onUnlockNeeded?.(true);
         }
+        return;
+      }
+
+      if (this.canControl) {
         if (this.targetPlayback.isPlaying) {
           this.onUserPause?.(pos);
         }
