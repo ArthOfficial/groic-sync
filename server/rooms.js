@@ -491,7 +491,7 @@ export class RoomManager {
   }
 
   seek(room, position, clientId) {
-    if (!this.canControl(room, clientId)) return { error: 'Only the host can seek' };
+    if (!this.canControl(room, clientId)) return { error: 'Only the host can seek the timeline' };
     if (!room.currentTrack) return { error: 'No song loaded' };
     const safePos = Math.max(0, Number(position) || 0);
     room.playback = {
@@ -504,6 +504,26 @@ export class RoomManager {
       seekNonce: (room.playback.seekNonce || 0) + 1,
     };
     room.seq++;
+    return { room };
+  }
+
+  setPlaybackRate(room, rawRate, clientId) {
+    if (!this.canControl(room, clientId)) return { error: 'Only the host can change playback speed' };
+    const allowed = [0.5, 0.75, 1, 1.25, 1.5, 2];
+    const rate = allowed.includes(Number(rawRate)) ? Number(rawRate) : null;
+    if (!rate) return { error: 'Unsupported playback speed' };
+
+    const now = Date.now();
+    const livePos = this.getLivePosition(room, now);
+    room.playback = {
+      ...room.playback,
+      position: livePos,
+      updatedAt: now,
+      rate,
+    };
+    room.seq++;
+    const member = room.members.get(clientId);
+    this.pushSystemMessage(room, `${member?.name || 'Host'} set playback speed to ${rate}×`);
     return { room };
   }
 

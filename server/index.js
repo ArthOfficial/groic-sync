@@ -556,6 +556,15 @@ io.on('connection', (socket) => {
     ack?.({ ok: true });
   });
 
+  socket.on('player:rate', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.setPlaybackRate(ctx.room, payload?.rate, ctx.clientId);
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
   socket.on('player:next', async (_payload, ack) => {
     const ctx = requireContext();
     if (!ctx) return ack?.({ error: 'Not in a room' });

@@ -795,16 +795,106 @@ button,
   justify-content: center;
 }
 
-.seek-flash {
-  background: rgba(13, 13, 16, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+.seek-side-flash {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  background: rgba(13, 13, 16, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   color: #fff;
   font-size: 14px;
   font-weight: 700;
-  padding: 8px 15px;
+  padding: 9px 15px;
   border-radius: 999px;
   pointer-events: none;
   backdrop-filter: blur(6px);
+  font-variant-numeric: tabular-nums;
+}
+
+.seek-left {
+  left: 14%;
+}
+
+.seek-right {
+  right: 14%;
+}
+
+.video-center-play {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(13, 13, 16, 0.72);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition: transform 110ms var(--ease-out), opacity 160ms var(--ease-out), background 120ms;
+}
+
+.video-center-play:active {
+  transform: scale(0.91);
+  background: rgba(255, 90, 54, 0.85);
+}
+
+.video-settings-popover {
+  position: absolute;
+  right: 10px;
+  bottom: 54px;
+  z-index: 8;
+  width: min(264px, calc(100% - 20px));
+  background: rgba(21, 21, 26, 0.96);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(10px);
+}
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.settings-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.settings-chip {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 7px;
+  padding: 5px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.settings-chip.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.is-locked {
+  opacity: 0.48;
 }
 
 /* Synchronized App Timeline Overlay directly at the bottom of the video frame (replaces YouTube's bar) */
@@ -878,6 +968,11 @@ button,
 .video-fs-btn:active {
   transform: scale(0.92);
   background: rgba(0, 0, 0, 0.72);
+}
+
+.video-fs-btn.is-active {
+  background: var(--accent);
+  color: #fff;
 }
 
 .stage-overlay {
