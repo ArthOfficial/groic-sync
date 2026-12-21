@@ -1,4 +1,4 @@
-import { SyncPlayer } from './sync-player.js?v=11';
+import { SyncPlayer } from './sync-player.js?v=12';
 
 const STORAGE_CLIENT_ID = 'groic_client_id';
 const STORAGE_USER_NAME = 'groic_user_name';
@@ -131,7 +131,16 @@ const els = {
 
   playerStage: $('player-stage'),
   videoTouchShield: $('video-touch-shield'),
-  seekFlash: $('seek-flash'),
+  seekLeftFlash: $('seek-left-flash'),
+  seekRightFlash: $('seek-right-flash'),
+  videoCenterPlay: $('video-center-play'),
+  centerPlayIcon: $('center-play-icon'),
+  centerPauseIcon: $('center-pause-icon'),
+  videoSettingsPopover: $('video-settings-popover'),
+  videoSettingsBtn: $('video-settings-btn'),
+  settingsSpeedVal: $('settings-speed-val'),
+  speedOptions: $('speed-options'),
+  qualityOptions: $('quality-options'),
   videoTimelineOverlay: $('video-timeline-overlay'),
   emptyStage: $('empty-stage'),
   emptySearchCta: $('empty-search-cta'),
@@ -769,19 +778,43 @@ function applyFullRoomState(state, { forceSeek = false } = {}) {
     els.trackThumb.classList.add('hidden');
   }
 
-  // Play / Pause icon
+  // Play / Pause icon (both transport deck & middle video button)
   const playing = Boolean(hasTrack && state.playback.isPlaying);
   els.playIcon.classList.toggle('hidden', playing);
   els.pauseIcon.classList.toggle('hidden', !playing);
+  els.centerPlayIcon.classList.toggle('hidden', playing);
+  els.centerPauseIcon.classList.toggle('hidden', !playing);
 
-  // Permission-gated buttons & on-video synced timeline overlay
+  // Show center Play button cleanly whenever track is paused
+  if (!hasTrack) {
+    els.videoCenterPlay.classList.add('hidden');
+  } else if (!playing) {
+    els.videoCenterPlay.classList.remove('hidden');
+  }
+
+  // Sync playback speed indicator inside Settings popover
+  const activeRate = Number(state.playback?.rate) || 1;
+  els.settingsSpeedVal.textContent = `${activeRate}×`;
+  els.videoSettingsBtn.classList.toggle('is-active', activeRate !== 1);
+  els.speedOptions.querySelectorAll('[data-speed]').forEach((btn) => {
+    btn.classList.toggle('active', Number(btn.dataset.speed) === activeRate);
+  });
+
+  // Permission-gated buttons: keep clickable for guests in Host-only mode so we can show a clear message!
   const allowed = canControl();
   els.videoTimelineOverlay.classList.toggle('hidden', !hasTrack);
-  els.playPauseBtn.disabled = !hasTrack || !allowed;
-  els.prevBtn.disabled = !hasTrack || !allowed;
-  els.nextBtn.disabled = !hasTrack || !allowed;
-  els.seekSlider.disabled = !hasTrack || !allowed;
-  els.loopBtn.disabled = !allowed;
+  els.playPauseBtn.disabled = !hasTrack;
+  els.prevBtn.disabled = !hasTrack;
+  els.nextBtn.disabled = !hasTrack;
+  els.loopBtn.disabled = false;
+  els.seekSlider.disabled = !hasTrack;
+
+  els.playPauseBtn.classList.toggle('is-locked', hasTrack && !allowed);
+  els.prevBtn.classList.toggle('is-locked', hasTrack && !allowed);
+  els.nextBtn.classList.toggle('is-locked', hasTrack && !allowed);
+  els.loopBtn.classList.toggle('is-locked', !allowed);
+  els.seekSlider.classList.toggle('is-locked', hasTrack && !allowed);
+  els.videoCenterPlay.classList.toggle('is-locked', hasTrack && !allowed);
 
   // Loop mode
   els.loopBtn.classList.toggle('is-active', state.loopMode !== 'off');
@@ -894,7 +927,7 @@ function renderQueue() {
   els.nowPlayingQueueCard.classList.toggle('hidden', !current);
   els.autoplayToggleBtn.textContent = roomState.autoplay ? 'Autoplay: On' : 'Autoplay: Off';
   els.autoplayToggleBtn.classList.toggle('is-open', Boolean(roomState.autoplay));
-  els.autoplayToggleBtn.disabled = !allowed;
+  els.autoplayToggleBtn.classList.toggle('is-locked', !allowed);
 
   if (current) {
     const eqHtml = roomState.playback?.isPlaying
@@ -1439,60 +1472,180 @@ els.audioUnlockBtn.addEventListener('click', () => {
   syncPlayer.unlockAndSync();
 });
 
-let seekFlashTimer = null;
-function showSeekFlash(text) {
-  els.seekFlash.textContent = text;
-  els.seekFlash.classList.remove('hidden');
-  clearTimeout(seekFlashTimer);
-  seekFlashTimer = setTimeout(() => {
-    els.seekFlash.classList.add('hidden');
-  }, 750);
+let centerBtnHideTimer = null;
+function showCenterPlayTemporarily() {
+  if (!roomState?.currentTrack) return;
+  els.videoCenterPlay.classList.remove('hidden');
+  clearTimeout(centerBtnHideTimer);
+  if (roomState.playback?.isPlaying) {
+    centerBtnHideTimer = setTimeout(() => {
+      if (roomState?.playback?.isPlaying) {
+        els.videoCenterPlay.classList.add('hidden');
+      }
+    }, 1800);
+  }
+}
+
+let sideFlashTimer = null;
+let chainedDelta = 0;
+let chainedSide = null;
+let chainedResetTimer = null;
+
+function showSideSeekFlash(side, totalDelta) {
+  const isRight = side === 'right';
+  const target = isRight ? els.seekRightFlash : els.seekLeftFlash;
+  const other = isRight ? els.seekLeftFlash : els.seekRightFlash;
+  other.classList.add('hidden');
+  target.textContent = isRight ? `${Math.abs(totalDelta)}s »` : `« ${Math.abs(totalDelta)}s`;
+  target.classList.remove('hidden');
+  clearTimeout(sideFlashTimer);
+  sideFlashTimer = setTimeout(() => {
+    target.classList.add('hidden');
+  }, 800);
+}
+
+let lastHostNoticeAt = 0;
+function notifyNotHost(reason = 'playback') {
+  const now = Date.now();
+  if (now - lastHostNoticeAt < 1400) return;
+  lastHostNoticeAt = now;
+  if (reason === 'songs') {
+    showToast("You're not the host — you can't skip or change songs. Use Suggest Song to request a track!");
+  } else if (reason === 'seek') {
+    showToast("You're not the host — timeline is locked. You can still change your own quality in ⚙ Settings.");
+  } else if (reason === 'speed') {
+    showToast("You're not the host — only the host can change playback speed.");
+  } else {
+    showToast("You're not the host — only the host can play or pause (ask host to switch to Everyone).");
+  }
+}
+
+function toggleRoomPlayPause() {
+  if (!roomState?.currentTrack) return;
+  if (!canControl()) {
+    notifyNotHost('playback');
+    return;
+  }
+  const pos = syncPlayer.getCurrentTime();
+  const pausing = roomState.playback.isPlaying;
+  socket.emit(pausing ? 'player:pause' : 'player:play', { position: pos }, (res) => {
+    if (res?.error) showToast(res.error);
+  });
+  showCenterPlayTemporarily();
 }
 
 let lastVideoTapAt = 0;
+let lastVideoTapSide = null;
 let singleTapTimer = null;
-let lastGuestLockHintAt = 0;
+
+els.videoCenterPlay.addEventListener('click', (e) => {
+  e.stopPropagation();
+  toggleRoomPlayPause();
+});
 
 els.videoTouchShield.addEventListener('click', (e) => {
   if (!roomState?.currentTrack) return;
-  const now = Date.now();
-
-  if (!canControl()) {
-    if (now - lastGuestLockHintAt > 2500) {
-      lastGuestLockHintAt = now;
-      showToast('Host-only mode: timeline is locked to host (change your quality or volume below)');
-    }
+  // Close settings popover if open
+  if (!els.videoSettingsPopover.classList.contains('hidden')) {
+    els.videoSettingsPopover.classList.add('hidden');
     return;
   }
 
+  const now = Date.now();
   const rect = els.videoTouchShield.getBoundingClientRect();
   const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+  const side = relX < 0.38 ? 'left' : relX > 0.62 ? 'right' : 'center';
 
-  // Double-tap left (< 35%) = synced -10s; double-tap right (> 65%) = synced +10s
-  if (now - lastVideoTapAt < 300 && (relX < 0.35 || relX > 0.65)) {
+  // Double-tap left (< 38%) = -10s; double-tap right (> 62%) = +10s
+  if (side !== 'center' && lastVideoTapSide === side && now - lastVideoTapAt < 380) {
     clearTimeout(singleTapTimer);
-    lastVideoTapAt = 0;
-    const delta = relX > 0.65 ? 10 : -10;
+    lastVideoTapAt = now;
+    if (!canControl()) {
+      notifyNotHost('seek');
+      return;
+    }
+
+    const step = side === 'right' ? 10 : -10;
+    chainedDelta = chainedSide === side ? chainedDelta + step : step;
+    chainedSide = side;
+    clearTimeout(chainedResetTimer);
+    chainedResetTimer = setTimeout(() => {
+      chainedDelta = 0;
+      chainedSide = null;
+    }, 900);
+
     const duration = syncPlayer.getDuration();
+    const basePos = syncPlayer.getCurrentTime();
     const nextPos = Math.max(
       0,
-      duration > 0 ? Math.min(duration - 1, syncPlayer.getCurrentTime() + delta) : syncPlayer.getCurrentTime() + delta
+      duration > 0 ? Math.min(duration - 1, basePos + step) : basePos + step
     );
-    showSeekFlash(delta > 0 ? '+10s' : '-10s');
+    showSideSeekFlash(side, chainedDelta);
     updateTimeLabels(nextPos, duration);
     socket.emit('player:seek', { position: nextPos });
     return;
   }
 
   lastVideoTapAt = now;
+  lastVideoTapSide = side;
   clearTimeout(singleTapTimer);
+
+  // Single tap: center toggles Play/Pause cleanly; side briefly reveals center Play/Pause button
   singleTapTimer = setTimeout(() => {
-    if (!roomState?.currentTrack || !canControl()) return;
-    const pos = syncPlayer.getCurrentTime();
-    const pausing = roomState.playback.isPlaying;
-    showSeekFlash(pausing ? 'Paused' : 'Playing');
-    socket.emit(pausing ? 'player:pause' : 'player:play', { position: pos });
-  }, 260);
+    if (!roomState?.currentTrack) return;
+    if (side === 'center') {
+      toggleRoomPlayPause();
+    } else if (!canControl()) {
+      notifyNotHost('playback');
+    } else {
+      showCenterPlayTemporarily();
+    }
+  }, 240);
+});
+
+els.videoSettingsBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  els.videoSettingsPopover.classList.toggle('hidden');
+});
+
+document.addEventListener('click', (e) => {
+  if (
+    !els.videoSettingsPopover.classList.contains('hidden') &&
+    !e.target.closest('#video-settings-popover') &&
+    !e.target.closest('#video-settings-btn')
+  ) {
+    els.videoSettingsPopover.classList.add('hidden');
+  }
+});
+
+els.speedOptions.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-speed]');
+  if (!btn) return;
+  if (!canControl()) {
+    notifyNotHost('speed');
+    return;
+  }
+  const rate = Number(btn.dataset.speed);
+  socket.emit('player:rate', { rate }, (res) => {
+    if (res?.error) showToast(res.error);
+    else showToast(`Playback speed set to ${rate}×`);
+  });
+});
+
+function syncQualityUI(q) {
+  els.qualitySelect.value = q;
+  els.qualityOptions.querySelectorAll('[data-quality]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.quality === q);
+  });
+}
+
+els.qualityOptions.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-quality]');
+  if (!btn) return;
+  const q = btn.dataset.quality;
+  syncPlayer.setPreferredQuality(q);
+  syncQualityUI(q);
+  showToast(`Your video quality set to ${btn.textContent}`);
 });
 
 els.fullscreenBtn.addEventListener('click', () => {
@@ -1509,6 +1662,7 @@ els.fullscreenBtn.addEventListener('click', () => {
 els.qualitySelect.addEventListener('change', () => {
   const q = els.qualitySelect.value;
   syncPlayer.setPreferredQuality(q);
+  syncQualityUI(q);
   const label = els.qualitySelect.options[els.qualitySelect.selectedIndex]?.text || q;
   showToast(`Your video quality set to ${label}`);
 });
@@ -1530,16 +1684,15 @@ els.wakeLockBtn.addEventListener('click', async () => {
 });
 
 els.playPauseBtn.addEventListener('click', () => {
-  if (!roomState?.currentTrack || !canControl()) return;
-  const pos = syncPlayer.getCurrentTime();
-  const ev = roomState.playback.isPlaying ? 'player:pause' : 'player:play';
-  socket.emit(ev, { position: pos }, (res) => {
-    if (res?.error) showToast(res.error);
-  });
+  toggleRoomPlayPause();
 });
 
 els.prevBtn.addEventListener('click', () => {
-  if (!canControl()) return;
+  if (!roomState?.currentTrack) return;
+  if (!canControl()) {
+    notifyNotHost('songs');
+    return;
+  }
   socket.emit('player:prev', {}, (res) => {
     if (res?.error) showToast(res.error);
     else if (res?.action === 'restarted') showToast('Restarted track (tap again for previous)');
@@ -1547,16 +1700,24 @@ els.prevBtn.addEventListener('click', () => {
 });
 
 els.nextBtn.addEventListener('click', () => {
-  if (!canControl()) return;
+  if (!roomState?.currentTrack) return;
+  if (!canControl()) {
+    notifyNotHost('songs');
+    return;
+  }
   els.nextBtn.disabled = true;
   socket.emit('player:next', {}, (res) => {
-    els.nextBtn.disabled = !roomState?.currentTrack || !canControl();
+    els.nextBtn.disabled = !roomState?.currentTrack;
     if (res?.error) showToast(res.error);
   });
 });
 
 els.loopBtn.addEventListener('click', () => {
-  if (!roomState || !canControl()) return;
+  if (!roomState) return;
+  if (!canControl()) {
+    notifyNotHost('songs');
+    return;
+  }
   const order = ['off', 'track', 'queue'];
   const next = order[(order.indexOf(roomState.loopMode) + 1) % order.length];
   socket.emit('room:loop-mode', { mode: next }, (res) => {
@@ -1569,7 +1730,19 @@ els.loopBtn.addEventListener('click', () => {
   });
 });
 
+els.seekSlider.addEventListener('pointerdown', (e) => {
+  if (roomState?.currentTrack && !canControl()) {
+    e.preventDefault();
+    notifyNotHost('seek');
+  }
+});
+
 els.seekSlider.addEventListener('input', () => {
+  if (!canControl()) {
+    notifyNotHost('seek');
+    els.seekSlider.value = String(Math.floor(syncPlayer.getCurrentTime()));
+    return;
+  }
   isSeekingLocally = true;
   const val = Number(els.seekSlider.value) || 0;
   updateTimeLabels(val, syncPlayer.getDuration());
@@ -1577,7 +1750,10 @@ els.seekSlider.addEventListener('input', () => {
 
 els.seekSlider.addEventListener('change', () => {
   isSeekingLocally = false;
-  if (!canControl()) return;
+  if (!canControl()) {
+    notifyNotHost('seek');
+    return;
+  }
   const target = Number(els.seekSlider.value) || 0;
   updateTimeLabels(target, syncPlayer.getDuration());
   socket.emit('player:seek', { position: target }, (res) => {
@@ -1732,7 +1908,11 @@ els.batchQueueAllBtn.addEventListener('click', () => {
 
 // Queue & Suggestions actions
 els.autoplayToggleBtn.addEventListener('click', () => {
-  if (!roomState || !canControl()) return;
+  if (!roomState) return;
+  if (!canControl()) {
+    notifyNotHost('songs');
+    return;
+  }
   const nextVal = !roomState.autoplay;
   socket.emit('room:autoplay', { enabled: nextVal }, (res) => {
     if (res?.error) showToast(res.error);
@@ -1845,7 +2025,7 @@ document.addEventListener('visibilitychange', () => {
 
 async function bootstrap() {
   els.userNameInput.value = getDefaultName();
-  els.qualitySelect.value = syncPlayer.preferredQuality || 'large';
+  syncQualityUI(syncPlayer.preferredQuality || 'large');
   renderRecentRooms();
   refreshRecentRoomsLive();
 

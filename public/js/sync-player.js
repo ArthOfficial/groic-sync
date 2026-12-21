@@ -67,6 +67,7 @@ export class SyncPlayer {
     this.lastBufferingAt = 0;
     this.lastPlayingAt = 0;
     this.lastAutoSeekAt = 0;
+    this.baseRate = 1;
     this.activeCatchupRate = 1;
     this.preferredQuality = localStorage.getItem('groic_video_quality') || 'large'; // 480p default
     this.lastSamplePos = null;
@@ -239,15 +240,17 @@ export class SyncPlayer {
 
     // Zone 1: < 1.2s drift -> leave buffer completely untouched for smooth playback
     if (absDrift < 1.2) {
-      if (absDrift < 0.55 && this.activeCatchupRate !== 1) {
-        this.setSafePlaybackRate(1);
+      if (absDrift < 0.55 && this.activeCatchupRate !== this.baseRate) {
+        this.setSafePlaybackRate(this.baseRate);
       }
       return 'synced';
     }
 
-    // Zone 2: 1.2s to 3.8s drift -> gentle speed nudge (ZERO buffering / ZERO audio hang!)
+    // Zone 2: 1.2s to 3.8s drift -> gentle speed nudge relative to room speed (ZERO buffer flush!)
     if (absDrift <= 3.8) {
-      const nudge = signedDrift > 0 ? 1.08 : 0.92;
+      const nudge = Number(
+        Math.max(0.5, Math.min(2, this.baseRate + (signedDrift > 0 ? 0.08 : -0.08))).toFixed(2)
+      );
       this.setSafePlaybackRate(nudge);
       return 'catching-up';
     }
@@ -259,18 +262,21 @@ export class SyncPlayer {
       now - this.lastBufferingAt > 3000;
 
     if (canHardSeek) {
-      this.setSafePlaybackRate(1);
+      this.setSafePlaybackRate(this.baseRate);
       this.lastAutoSeekAt = now;
       this.lastLoadOrPlayAt = now;
       this.resetSeekSample();
       this.suppressLocalEvents(2000);
-      const leadTarget = this.targetPlayback.isPlaying ? targetPos + 0.45 : targetPos;
+      const leadTarget = this.targetPlayback.isPlaying ? targetPos + 0.45 * this.baseRate : targetPos;
       this.player.seekTo(leadTarget, true);
       return 'resynced';
     }
 
     // While on hard-seek cooldown, still gently nudge playback rate toward target
-    this.setSafePlaybackRate(signedDrift > 0 ? 1.12 : 0.88);
+    const softNudge = Number(
+      Math.max(0.5, Math.min(2, this.baseRate + (signedDrift > 0 ? 0.12 : -0.12))).toFixed(2)
+    );
+    this.setSafePlaybackRate(softNudge);
     return 'catching-up';
   }
 
@@ -357,6 +363,9 @@ export class SyncPlayer {
     this.canControl = Boolean(canControl);
     this.currentTrack = track || null;
     this.targetPlayback = playback || { isPlaying: false, position: 0, updatedAt: Date.now(), rate: 1 };
+    const nextBaseRate = Number(this.targetPlayback.rate) || 1;
+    const rateChanged = nextBaseRate !== this.baseRate;
+    this.baseRate = nextBaseRate;
 
     this.updateMediaSession();
     this.notifyAndroidBridge();
@@ -364,6 +373,10 @@ export class SyncPlayer {
     if (!this.isReady || !this.player) {
       this.pendingState = { track, playback, canControl };
       return;
+    }
+
+    if (rateChanged) {
+      this.setSafePlaybackRate(this.baseRate);
     }
 
     clearTimeout(this.autoplayCheckTimer);
@@ -392,7 +405,7 @@ export class SyncPlayer {
 
     if (isNewVideo) {
       this.loadedVideoId = track.id;
-      this.activeCatchupRate = 1;
+      this.activeCatchupRate = this.baseRate;
       this.resetSeekSample();
       this.lastLoadOrPlayAt = Date.now();
       this.lastAutoSeekAt = Date.now();
@@ -404,6 +417,7 @@ export class SyncPlayer {
           suggestedQuality: this.preferredQuality,
         });
         this.applyPreferredQuality();
+        this.setSafePlaybackRate(this.baseRate);
         this.scheduleAutoplayCheck();
       } else {
         this.player.cueVideoById({
@@ -524,6 +538,9 @@ export class SyncPlayer {
     if (state === 1) {
       this.lastPlayingAt = now;
       this.applyPreferredQuality();
+      if (this.activeCatchupRate === this.baseRate) {
+        this.setSafePlaybackRate(this.baseRate);
+      }
       this.onUnlockNeeded?.(false);
       this.onSyncStatus?.('synced', 'Synced');
     }
