@@ -212,11 +212,45 @@
               <div class="player-frame">
                 <div id="yt-player-host" class="yt-player-host"></div>
 
-                <div
-                  id="guest-player-lock"
-                  class="guest-player-lock hidden"
-                  title="Playback locked to host — change your video quality or volume below"
-                ></div>
+                <!-- Touch shield blocks YouTube's unsynced native timeline for everyone;
+                     controllers can tap to play/pause or double-tap left/right for synced -10s/+10s -->
+                <div id="video-touch-shield" class="video-touch-shield">
+                  <div id="seek-flash" class="seek-flash hidden" aria-hidden="true"></div>
+                </div>
+
+                <!-- Synchronized On-Video Timeline Overlay (Elapsed + Scrubber + Remaining Time) -->
+                <div id="video-timeline-overlay" class="video-timeline-overlay hidden">
+                  <div class="video-time-row">
+                    <span id="time-current" class="video-time-pill">0:00</span>
+                    <span id="time-remaining" class="video-time-pill">-0:00</span>
+                  </div>
+                  <div class="video-scrubber-bar">
+                    <input
+                      id="seek-slider"
+                      class="seek-slider video-seek-slider"
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="0.5"
+                      value="0"
+                      aria-label="Seek synchronized playback position"
+                    />
+                    <button
+                      id="fullscreen-btn"
+                      type="button"
+                      class="video-fs-btn"
+                      title="Fullscreen video"
+                      aria-label="Fullscreen video"
+                    >
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="15 3 21 3 21 9" />
+                        <polyline points="9 21 3 21 3 15" />
+                        <line x1="21" y1="3" x2="14" y2="10" />
+                        <line x1="3" y1="21" x2="10" y2="14" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
 
                 <div id="empty-stage" class="stage-overlay">
                   <div class="empty-stage-card">
@@ -268,20 +302,6 @@
                     <option value="default">Auto</option>
                   </select>
                   <button
-                    id="fullscreen-btn"
-                    type="button"
-                    class="icon-btn icon-btn-subtle"
-                    title="Fullscreen video"
-                    aria-label="Fullscreen video"
-                  >
-                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <polyline points="15 3 21 3 21 9" />
-                      <polyline points="9 21 3 21 3 15" />
-                      <line x1="21" y1="3" x2="14" y2="10" />
-                      <line x1="3" y1="21" x2="10" y2="14" />
-                    </svg>
-                  </button>
-                  <button
                     id="compact-mode-btn"
                     type="button"
                     class="icon-btn icon-btn-subtle"
@@ -306,21 +326,6 @@
                     </svg>
                   </button>
                 </div>
-              </div>
-
-              <div class="scrubber-row">
-                <span id="time-current" class="time-text">0:00</span>
-                <input
-                  id="seek-slider"
-                  class="seek-slider"
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="0.5"
-                  value="0"
-                  aria-label="Seek playback position"
-                />
-                <span id="time-duration" class="time-text">0:00</span>
               </div>
 
               <div class="controls-row">
