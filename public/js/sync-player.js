@@ -33,6 +33,7 @@ export class SyncPlayer {
     onMediaAction,
     onOpenChatTab,
     onOpenQueueTab,
+    onBackPress,
     onSyncStatus,
     onUnlockNeeded,
   }) {
@@ -45,6 +46,7 @@ export class SyncPlayer {
     this.onMediaAction = onMediaAction;
     this.onOpenChatTab = onOpenChatTab;
     this.onOpenQueueTab = onOpenQueueTab;
+    this.onBackPress = onBackPress;
     this.onSyncStatus = onSyncStatus;
     this.onUnlockNeeded = onUnlockNeeded;
 
@@ -680,6 +682,9 @@ export class SyncPlayer {
       },
       openQueueTab: () => {
         this.onOpenQueueTab?.();
+      },
+      handleBackPress: () => {
+        return this.onBackPress ? this.onBackPress() : 'home';
       },
     };
   }

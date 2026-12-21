@@ -529,29 +529,47 @@ export async function searchYouTube(rawQuery, limit = 18, { filter = 'all' } = {
   const cached = getCached(normalizedKey);
   if (cached) return cached;
 
-  // sp=EgIQAQ%3D%3D restricts YouTube search cleanly to Videos only (no channels/playlists cluttering top slots)
-  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(
-    effectiveQuery
-  )}&sp=EgIQAQ%253D%253D&hl=en`;
+  // sp=EgIQAQ%3D%3D restricts YouTube search cleanly to Videos only; fall back to unfiltered if sparse
+  const urls = [
+    `https://www.youtube.com/results?search_query=${encodeURIComponent(effectiveQuery)}&sp=EgIQAQ%253D%253D&hl=en`,
+    `https://www.youtube.com/results?search_query=${encodeURIComponent(effectiveQuery)}&hl=en`,
+  ];
 
-  const res = await fetch(url, {
-    headers: YT_HEADERS,
-    signal: AbortSignal.timeout(9000),
-  });
-  if (!res.ok) {
-    throw new Error(`YouTube search HTTP ${res.status}`);
+  let items = [];
+  let lastError = null;
+
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, {
+        headers: YT_HEADERS,
+        signal: AbortSignal.timeout(9000),
+      });
+      if (!res.ok) {
+        lastError = new Error(`YouTube search HTTP ${res.status}`);
+        continue;
+      }
+
+      const html = await res.text();
+      const initialData = extractInitialDataJson(html);
+      if (!initialData) {
+        lastError = new Error('Could not parse YouTube search response');
+        continue;
+      }
+
+      items = extractPrimarySearchResults(initialData, limit);
+      if (items.length < 4) {
+        const seen = new Set(items.map((i) => i.id));
+        collectFallbackRenderers(initialData, items, seen, limit);
+      }
+
+      if (items.length >= 3) break;
+    } catch (err) {
+      lastError = err;
+    }
   }
 
-  const html = await res.text();
-  const initialData = extractInitialDataJson(html);
-  if (!initialData) {
-    throw new Error('Could not parse YouTube search response');
-  }
-
-  let items = extractPrimarySearchResults(initialData, limit);
-  if (items.length < 4) {
-    const seen = new Set(items.map((i) => i.id));
-    collectFallbackRenderers(initialData, items, seen, limit);
+  if (!items.length && lastError) {
+    throw lastError;
   }
 
   setCached(normalizedKey, items);
