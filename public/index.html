@@ -345,17 +345,49 @@
                   />
                 </div>
               </div>
+
+              <div class="live-react-strip" aria-label="Live reactions">
+                <button type="button" class="live-react-btn" data-emoji="👍" title="Like">👍</button>
+                <button type="button" class="live-react-btn" data-emoji="❤️" title="Love">❤️</button>
+                <button type="button" class="live-react-btn" data-emoji="🔥" title="Fire">🔥</button>
+                <button type="button" class="live-react-btn" data-emoji="😍" title="Heart eyes">😍</button>
+                <button type="button" class="live-react-btn" data-emoji="😂" title="Haha">😂</button>
+                <button type="button" class="live-react-btn" data-emoji="🙌" title="Hands up">🙌</button>
+                <button type="button" class="live-react-btn" data-emoji="🎵" title="Vibing">🎵</button>
+                <button
+                  id="more-react-btn"
+                  type="button"
+                  class="live-react-btn live-react-more"
+                  aria-expanded="false"
+                  aria-label="More reactions"
+                  title="More reactions"
+                >
+                  +
+                </button>
+              </div>
+              <div id="more-react-tray" class="more-react-tray hidden" aria-label="More reactions">
+                <button type="button" class="live-react-btn" data-emoji="😭">😭</button>
+                <button type="button" class="live-react-btn" data-emoji="⚡">⚡</button>
+                <button type="button" class="live-react-btn" data-emoji="💯">💯</button>
+                <button type="button" class="live-react-btn" data-emoji="🤯">🤯</button>
+                <button type="button" class="live-react-btn" data-emoji="👏">👏</button>
+                <button type="button" class="live-react-btn" data-emoji="✨">✨</button>
+                <button type="button" class="live-react-btn" data-emoji="💃">💃</button>
+                <button type="button" class="live-react-btn" data-emoji="🫶">🫶</button>
+                <button type="button" class="live-react-btn" data-emoji="🥹">🥹</button>
+                <button type="button" class="live-react-btn" data-emoji="🫡">🫡</button>
+              </div>
             </div>
           </section>
 
-          <!-- PANEL COLUMN (Search / Queue / Chat / People) -->
+          <!-- PANEL COLUMN (Home & Search / Queue / Chat / People) -->
           <aside class="panel-column">
             <nav class="tab-bar" role="tablist" aria-label="Room sections">
               <button type="button" class="tab-btn active" role="tab" data-tab="search" aria-selected="true">
-                Search
+                YouTube
               </button>
               <button type="button" class="tab-btn" role="tab" data-tab="queue" aria-selected="false">
-                Queue <span id="queue-badge" class="tab-badge hidden">0</span>
+                Playlist <span id="queue-badge" class="tab-badge hidden">0</span>
               </button>
               <button type="button" class="tab-btn" role="tab" data-tab="chat" aria-selected="false">
                 Chat <span id="chat-badge" class="tab-badge tab-badge-accent hidden">0</span>
@@ -365,40 +397,70 @@
               </button>
             </nav>
 
-            <!-- TAB: SEARCH -->
+            <!-- TAB: YOUTUBE HOME & SEARCH -->
             <div id="tab-search" class="tab-panel active">
-              <form id="search-form" class="search-bar">
-                <input
-                  id="search-input"
-                  type="search"
-                  placeholder="Search YouTube or paste a link..."
-                  autocomplete="off"
-                  enterkeyhint="search"
-                />
-                <button id="search-submit-btn" type="submit" class="btn btn-primary btn-sm">
-                  Search
-                </button>
-              </form>
+              <div class="search-box-wrap">
+                <form id="search-form" class="search-bar">
+                  <div class="search-input-wrap">
+                    <input
+                      id="search-input"
+                      type="search"
+                      placeholder="Search YouTube songs or paste link..."
+                      autocomplete="off"
+                      enterkeyhint="search"
+                    />
+                    <button
+                      id="search-clear-btn"
+                      type="button"
+                      class="search-clear-btn hidden"
+                      aria-label="Clear search"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <button id="search-submit-btn" type="submit" class="btn btn-primary btn-sm">
+                    Search
+                  </button>
+                </form>
+                <div id="search-suggestions" class="suggest-dropdown hidden" role="listbox"></div>
+              </div>
 
-              <div class="chip-row quick-chips" aria-label="Quick searches">
-                <button type="button" class="chip" data-query="lofi hip hop beats">Lo-Fi</button>
-                <button type="button" class="chip" data-query="bollywood chill hits">Bollywood</button>
-                <button type="button" class="chip" data-query="synthwave night drive">Night Drive</button>
-                <button type="button" class="chip" data-query="indie acoustic songs">Indie</button>
-                <button type="button" class="chip" data-query="phonk workout mix">Phonk</button>
-                <button type="button" class="chip" data-query="top global hits music video">Top Hits</button>
+              <div id="discover-chips" class="chip-row quick-chips" aria-label="YouTube music feed">
+                <button type="button" class="chip active" data-category="trending">Trending</button>
+                <button type="button" class="chip hidden" id="related-chip" data-category="related">Up Next</button>
+                <button type="button" class="chip" data-category="bollywood">Bollywood</button>
+                <button type="button" class="chip" data-category="punjabi">Punjabi</button>
+                <button type="button" class="chip" data-category="english">English Pop</button>
+                <button type="button" class="chip" data-category="hiphop">Hip-Hop</button>
+                <button type="button" class="chip" data-category="lofi">Lo-Fi</button>
+                <button type="button" class="chip" data-category="retro">90s Retro</button>
+                <button type="button" class="chip" data-category="phonk">Phonk</button>
+              </div>
+
+              <div id="search-filter-row" class="chip-row quick-chips hidden" aria-label="Search filter">
+                <button type="button" class="chip active" data-filter="all">All videos</button>
+                <button type="button" class="chip" data-filter="songs">Songs</button>
+                <button type="button" class="chip" data-filter="official">Official</button>
               </div>
 
               <div id="search-status" class="panel-status hidden"></div>
               <div id="search-results" class="scroll-list">
-                <div class="empty-list">
-                  Search any song, artist, playlist clip, or paste a YouTube URL directly.
-                </div>
+                <div class="empty-list">Loading YouTube music feed...</div>
               </div>
             </div>
 
-            <!-- TAB: QUEUE -->
+            <!-- TAB: PLAYLIST / QUEUE -->
             <div id="tab-queue" class="tab-panel hidden">
+              <div id="now-playing-queue-card" class="now-playing-card hidden">
+                <div class="section-head">
+                  <h3>Now Playing</h3>
+                  <button id="autoplay-toggle-btn" type="button" class="pill-btn is-open">
+                    Autoplay: On
+                  </button>
+                </div>
+                <div id="now-playing-queue-body"></div>
+              </div>
+
               <div id="suggestions-section" class="suggestions-box hidden">
                 <div class="section-head">
                   <h3>Guest Suggestions</h3>
@@ -408,11 +470,11 @@
               </div>
 
               <div class="section-head">
-                <h3>Up Next</h3>
+                <h3 id="queue-heading">Upcoming Playlist</h3>
                 <button id="clear-queue-btn" type="button" class="text-btn hidden">Clear</button>
               </div>
               <div id="queue-list" class="scroll-list">
-                <div class="empty-list">Queue is empty. Add tracks from YouTube Search.</div>
+                <div class="empty-list">Queue is empty. Add tracks from the YouTube tab.</div>
               </div>
             </div>
 
@@ -421,11 +483,11 @@
               <div id="chat-messages" class="chat-messages"></div>
 
               <div class="reaction-bar" aria-label="Quick reactions">
-                <button type="button" class="react-btn" data-emoji="🔥">🔥</button>
+                <button type="button" class="react-btn" data-emoji="👍">👍</button>
                 <button type="button" class="react-btn" data-emoji="❤️">❤️</button>
-                <button type="button" class="react-btn" data-emoji="🙌">🙌</button>
-                <button type="button" class="react-btn" data-emoji="😭">😭</button>
-                <button type="button" class="react-btn" data-emoji="⚡">⚡</button>
+                <button type="button" class="react-btn" data-emoji="🔥">🔥</button>
+                <button type="button" class="react-btn" data-emoji="😍">😍</button>
+                <button type="button" class="react-btn" data-emoji="😂">😂</button>
                 <button type="button" class="react-btn" data-emoji="🎵">🎵</button>
               </div>
 

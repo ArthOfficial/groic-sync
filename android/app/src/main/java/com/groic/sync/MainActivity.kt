@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -70,12 +71,33 @@ class MainActivity : AppCompatActivity() {
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             settings.allowFileAccess = false
             settings.cacheMode = WebSettings.LOAD_DEFAULT
-            // Use a clean standard mobile Chrome UA so YouTube IFrame behaves reliably
+            // Clean Chrome mobile UA (without '; wv') so YouTube embeds & sign-in work properly
             settings.userAgentString = settings.userAgentString.replace("; wv", "")
+
+            CookieManager.getInstance().apply {
+                setAcceptCookie(true)
+                setAcceptThirdPartyCookies(this@apply, true)
+            }
 
             addJavascriptInterface(GroicJsBridge(), "GroicAndroid")
 
             webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    // Keep Page Visibility reporting visible inside background WebView
+                    view?.evaluateJavascript(
+                        """
+                        (function() {
+                          try {
+                            Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
+                            Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; }, configurable: true });
+                          } catch (e) {}
+                        })();
+                        """.trimIndent(),
+                        null
+                    )
+                }
+
                 override fun onReceivedError(
                     view: WebView?,
                     request: WebResourceRequest?,
@@ -136,7 +158,7 @@ class MainActivity : AppCompatActivity() {
                 } else if (webView.canGoBack()) {
                     webView.goBack()
                 } else {
-                    // Move task to back instead of killing background music!
+                    // Move task to back instead of killing background playback
                     moveTaskToBack(true)
                 }
             }
@@ -146,7 +168,7 @@ class MainActivity : AppCompatActivity() {
         if (savedUrl.isNotBlank()) {
             loadAppUrl(savedUrl, intent)
         } else {
-            showServerUrlDialog("Enter your Groic web server URL (for example your Render URL or local Wi-Fi URL like http://192.168.1.5:3000):")
+            showServerUrlDialog("Enter your Groic web server URL (for example your Render URL or live tunnel URL):")
         }
     }
 
@@ -160,16 +182,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        // Do NOT call webView.onPause() when music is playing — keeps YouTube audio streaming!
+        webView.evaluateJavascript("window.__groicAppInBackground = true;", null)
+        // Do NOT pause WebView or timers when in a room / playing music!
         if (!webView.keepAliveInBackground) {
             webView.onPause()
+        } else {
+            webView.onResume()
+            webView.resumeTimers()
         }
         super.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (webView.keepAliveInBackground) {
+            webView.onResume()
+            webView.resumeTimers()
+        }
     }
 
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        webView.resumeTimers()
+        webView.evaluateJavascript("window.__groicAppInBackground = false;", null)
     }
 
     override fun onDestroy() {
@@ -265,19 +301,26 @@ class MainActivity : AppCompatActivity() {
         fun updatePlayback(payloadJson: String) {
             try {
                 val json = JSONObject(payloadJson)
+                val inRoom = json.optBoolean("inRoom", false)
                 val hasTrack = json.optBoolean("hasTrack", false)
                 val isPlaying = json.optBoolean("isPlaying", false)
                 val title = json.optString("title", "Groic Room")
                 val artist = json.optString("artist", "Listening together")
 
-                webView.keepAliveInBackground = hasTrack
+                // Keep WebView alive whenever in a room or playing so auto-advance works in background
+                webView.keepAliveInBackground = inRoom || hasTrack
 
                 runOnUiThread {
-                    if (!hasTrack) {
+                    if (!hasTrack && !inRoom) {
                         val stopIntent = Intent(this@MainActivity, PlaybackForegroundService::class.java).apply {
                             action = PlaybackForegroundService.ACTION_STOP
                         }
                         startService(stopIntent)
+                        return@runOnUiThread
+                    }
+
+                    if (!hasTrack) {
+                        // In a room, idle — don't show empty notification yet
                         return@runOnUiThread
                     }
 

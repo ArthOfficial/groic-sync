@@ -116,6 +116,7 @@ export class RoomManager {
       hostId: hostClientId,
       controlMode: safeControlMode,
       loopMode: 'off', // 'off' | 'track' | 'queue'
+      autoplay: true,
       createdAt: now,
       emptySince: null,
       seq: 1,
@@ -593,6 +594,28 @@ export class RoomManager {
     return { room };
   }
 
+  setAutoplay(room, enabled, clientId) {
+    if (!this.canControl(room, clientId)) return { error: 'Only the host can toggle autoplay' };
+    room.autoplay = Boolean(enabled);
+    room.seq++;
+    return { room };
+  }
+
+  playAutoRelated(room, rawTrack) {
+    const track = this.sanitizeTrack(rawTrack, 'Autoplay');
+    if (!track) return { error: 'Invalid track' };
+    room.currentTrack = track;
+    room.playback = {
+      isPlaying: true,
+      position: 0,
+      updatedAt: Date.now(),
+      rate: 1,
+    };
+    room.seq++;
+    this.pushSystemMessage(room, `Autoplay started "${track.title}"`);
+    return { room };
+  }
+
   transferHost(room, targetClientId, clientId) {
     if (room.hostId !== clientId) return { error: 'Only the current host can transfer host' };
     const target = room.members.get(targetClientId);
@@ -659,6 +682,7 @@ export class RoomManager {
       hostId: room.hostId,
       controlMode: room.controlMode,
       loopMode: room.loopMode,
+      autoplay: room.autoplay,
       seq: room.seq,
       serverTime: now,
       currentTrack: room.currentTrack,

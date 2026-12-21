@@ -6,7 +6,15 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { Server } from 'socket.io';
 import { RoomManager, normalizeRoomCode } from './rooms.js';
-import { searchYouTube, getVideoMeta, extractVideoId } from './youtube.js';
+import {
+  searchYouTube,
+  suggestYouTube,
+  discoverYouTube,
+  getRelatedVideos,
+  getVideoMeta,
+  extractVideoId,
+  DISCOVER_CATEGORIES,
+} from './youtube.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -120,6 +128,9 @@ app.get('/api/room/:code', (req, res) => {
 
 app.get('/api/search', async (req, res) => {
   const q = String(req.query.q || '').trim();
+  const filter = ['all', 'songs', 'official'].includes(String(req.query.filter))
+    ? String(req.query.filter)
+    : 'all';
   if (!q) {
     return res.json({ query: '', items: [] });
   }
@@ -128,8 +139,8 @@ app.get('/api/search', async (req, res) => {
   }
 
   try {
-    const items = await searchYouTube(q, 16);
-    res.json({ query: q, items });
+    const items = await searchYouTube(q, 18, { filter });
+    res.json({ query: q, filter, items });
   } catch (err) {
     console.error('[search] failed:', err?.message || err);
     const directId = extractVideoId(q);
@@ -140,6 +151,45 @@ app.get('/api/search', async (req, res) => {
     res.status(502).json({
       error: 'YouTube search is temporarily unavailable. You can still paste any YouTube link directly.',
     });
+  }
+});
+
+app.get('/api/suggest', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) return res.json({ suggestions: [] });
+  try {
+    const suggestions = await suggestYouTube(q);
+    res.json({ suggestions });
+  } catch {
+    res.json({ suggestions: [] });
+  }
+});
+
+app.get('/api/discover', async (req, res) => {
+  const category = String(req.query.category || 'trending').trim();
+  try {
+    const items = await discoverYouTube(category, 16);
+    const categories = Object.entries(DISCOVER_CATEGORIES).map(([id, cfg]) => ({
+      id,
+      label: cfg.label,
+    }));
+    res.json({ category, categories, items });
+  } catch (err) {
+    console.error('[discover] failed:', err?.message || err);
+    res.status(502).json({ error: 'Could not load YouTube home feed right now.', items: [] });
+  }
+});
+
+app.get('/api/related', async (req, res) => {
+  const id = String(req.query.id || '').trim();
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(id)) {
+    return res.json({ items: [] });
+  }
+  try {
+    const items = await getRelatedVideos(id, 10);
+    res.json({ id, items });
+  } catch {
+    res.json({ id, items: [] });
   }
 });
 
@@ -387,7 +437,7 @@ io.on('connection', (socket) => {
     ack?.({ ok: true });
   });
 
-  socket.on('player:ended', (payload) => {
+  socket.on('player:ended', async (payload) => {
     const ctx = requireContext();
     if (!ctx) return;
     // Allow host (or any member in 'everyone' mode, or if host disconnected) to trigger auto-advance
@@ -396,13 +446,37 @@ io.on('connection', (socket) => {
       !ctx.room.members.get(ctx.room.hostId)?.online;
     if (!canAdvance) return;
 
+    const finishedTrackId = ctx.room.currentTrack?.id || null;
     const res = rooms.nextTrack(ctx.room, ctx.clientId, {
       fromEnded: true,
       endedTrackUid: payload?.trackUid,
     });
-    if (!res.ignored && !res.error) {
-      broadcastRoom(ctx.room);
+    if (res.ignored || res.error) return;
+
+    // If queue became empty and Autoplay is enabled, seamlessly play the top related YouTube song
+    if (!ctx.room.currentTrack && ctx.room.autoplay && finishedTrackId) {
+      try {
+        const related = await getRelatedVideos(finishedTrackId, 8);
+        const recentIds = new Set(ctx.room.history.slice(-10).map((t) => t.id));
+        const nextAuto = related.find((r) => !recentIds.has(r.id)) || related[0];
+        if (nextAuto && !ctx.room.currentTrack) {
+          rooms.playAutoRelated(ctx.room, nextAuto);
+        }
+      } catch {
+        // Ignore related lookup failure; room simply stops cleanly
+      }
     }
+
+    broadcastRoom(ctx.room);
+  });
+
+  socket.on('room:autoplay', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.setAutoplay(ctx.room, payload?.enabled, ctx.clientId);
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
   });
 
   socket.on('room:control-mode', (payload, ack) => {
@@ -444,7 +518,10 @@ io.on('connection', (socket) => {
   socket.on('chat:react', (payload) => {
     const ctx = requireContext();
     if (!ctx) return;
-    const allowed = ['🔥', '❤️', '🙌', '😭', '⚡', '🎵'];
+    const allowed = [
+      '👍', '❤️', '🔥', '😍', '😂', '🙌', '😭', '🎵',
+      '⚡', '💯', '🤯', '👏', '✨', '💃', '🫶', '🥹', '🫡',
+    ];
     const emoji = allowed.includes(payload?.emoji) ? payload.emoji : null;
     if (!emoji) return;
     const member = ctx.room.members.get(ctx.clientId);
@@ -452,6 +529,8 @@ io.on('connection', (socket) => {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       emoji,
       sender: member?.name || 'Someone',
+      color: member?.color || '#ff5a36',
+      clientId: ctx.clientId,
     });
   });
 

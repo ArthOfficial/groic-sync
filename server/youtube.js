@@ -1,29 +1,41 @@
-const SEARCH_CACHE_MAX = 200;
+const CACHE_MAX = 250;
 const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
-const searchCache = new Map();
+const DISCOVER_CACHE_TTL_MS = 20 * 60 * 1000;
+const cache = new Map();
 
 const YT_HEADERS = {
   'User-Agent':
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  'Accept-Language': 'en-US,en;q=0.9',
+  'Accept-Language': 'en-IN,en;q=0.9',
 };
 
-function getCached(key) {
-  const entry = searchCache.get(key);
+export const DISCOVER_CATEGORIES = {
+  trending: { label: 'Trending', query: 'top trending music videos official song' },
+  bollywood: { label: 'Bollywood', query: 'latest bollywood hit songs official video' },
+  punjabi: { label: 'Punjabi', query: 'latest punjabi hit songs official video' },
+  english: { label: 'English Pop', query: 'top english pop hits official music video' },
+  hiphop: { label: 'Hip-Hop', query: 'hip hop rap hit songs official video' },
+  lofi: { label: 'Lo-Fi Chill', query: 'lofi chill beats study music' },
+  retro: { label: '90s & Retro', query: '90s evergreen hit songs official video' },
+  phonk: { label: 'Phonk', query: 'phonk drift gym music mix' },
+};
+
+function getCached(key, ttlMs = SEARCH_CACHE_TTL_MS) {
+  const entry = cache.get(key);
   if (!entry) return null;
-  if (Date.now() - entry.at > SEARCH_CACHE_TTL_MS) {
-    searchCache.delete(key);
+  if (Date.now() - entry.at > ttlMs) {
+    cache.delete(key);
     return null;
   }
   return entry.data;
 }
 
 function setCached(key, data) {
-  if (searchCache.size >= SEARCH_CACHE_MAX) {
-    const oldestKey = searchCache.keys().next().value;
-    searchCache.delete(oldestKey);
+  if (cache.size >= CACHE_MAX) {
+    const oldestKey = cache.keys().next().value;
+    cache.delete(oldestKey);
   }
-  searchCache.set(key, { data, at: Date.now() });
+  cache.set(key, { data, at: Date.now() });
 }
 
 export function extractVideoId(rawInput) {
@@ -92,6 +104,7 @@ function extractText(field) {
   if (!field) return '';
   if (typeof field === 'string') return field.trim();
   if (typeof field.simpleText === 'string') return field.simpleText.trim();
+  if (typeof field.content === 'string') return field.content.trim();
   if (Array.isArray(field.runs)) {
     return field.runs
       .map((r) => (typeof r?.text === 'string' ? r.text : ''))
@@ -114,7 +127,6 @@ function extractInitialDataJson(html) {
     const jsonStart = html.indexOf('{', startIdx + marker.length - 1);
     if (jsonStart === -1) continue;
 
-    // Walk matching braces while respecting JSON string literals
     let depth = 0;
     let inString = false;
     let escaped = false;
@@ -145,54 +157,129 @@ function extractInitialDataJson(html) {
   return null;
 }
 
-function collectVideoRenderers(node, out, seen, limit) {
+function normalizeRenderer(vr) {
+  if (!vr || typeof vr !== 'object') return null;
+  const id = typeof vr.videoId === 'string' ? vr.videoId.trim() : '';
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(id)) return null;
+
+  const title = extractText(vr.title);
+  if (!title) return null;
+
+  const channel =
+    extractText(vr.ownerText) ||
+    extractText(vr.longBylineText) ||
+    extractText(vr.shortBylineText) ||
+    'YouTube';
+
+  const durationText = extractText(vr.lengthText);
+  const durationSec = parseDurationText(durationText);
+  const viewText = extractText(vr.shortViewCountText) || extractText(vr.viewCountText);
+
+  const thumbs = vr.thumbnail?.thumbnails;
+  const bestThumb =
+    (Array.isArray(thumbs) && thumbs.length > 0 && thumbs[thumbs.length - 1]?.url) ||
+    `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+
+  return {
+    id,
+    title,
+    channel,
+    durationSec,
+    durationText: durationText || (durationSec > 0 ? formatDuration(durationSec) : 'LIVE'),
+    viewsText: viewText,
+    thumbnail: bestThumb.startsWith('//') ? `https:${bestThumb}` : bestThumb,
+  };
+}
+
+function normalizeLockup(lockup) {
+  if (!lockup || typeof lockup !== 'object') return null;
+  const id = typeof lockup.contentId === 'string' ? lockup.contentId.trim() : '';
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(id)) return null;
+
+  const meta = lockup.metadata?.lockupMetadataViewModel;
+  const title = extractText(meta?.title);
+  if (!title) return null;
+
+  const rows = meta?.metadata?.contentMetadataViewModel?.metadataRows || [];
+  const channel = extractText(rows[0]?.metadataParts?.[0]?.text) || 'YouTube';
+  const viewsText = extractText(rows[1]?.metadataParts?.[0]?.text) || '';
+
+  let durationText = '';
+  const overlays = lockup.contentImage?.thumbnailViewModel?.overlays || [];
+  for (const ov of overlays) {
+    const badges = ov?.thumbnailOverlayBadgeViewModel?.thumbnailBadges || [];
+    for (const b of badges) {
+      const t = extractText(b?.thumbnailBadgeViewModel?.text);
+      if (t && /^\d+(:\d{1,2}){1,2}$/.test(t)) {
+        durationText = t;
+        break;
+      }
+    }
+  }
+  const durationSec = parseDurationText(durationText);
+
+  return {
+    id,
+    title,
+    channel,
+    durationSec,
+    durationText: durationText || (durationSec > 0 ? formatDuration(durationSec) : ''),
+    viewsText,
+    thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+  };
+}
+
+function extractPrimarySearchResults(initialData, limit) {
+  const out = [];
+  const seen = new Set();
+
+  const sections =
+    initialData?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer
+      ?.contents || [];
+
+  for (const section of sections) {
+    const items = section?.itemSectionRenderer?.contents || [];
+    for (const entry of items) {
+      if (out.length >= limit) return out;
+      const item =
+        normalizeRenderer(entry?.videoRenderer) ||
+        normalizeLockup(entry?.lockupViewModel);
+      if (item && !seen.has(item.id)) {
+        seen.add(item.id);
+        out.push(item);
+      }
+    }
+  }
+
+  return out;
+}
+
+function collectFallbackRenderers(node, out, seen, limit) {
   if (!node || typeof node !== 'object' || out.length >= limit) return;
 
   if (Array.isArray(node)) {
     for (const item of node) {
       if (out.length >= limit) break;
-      collectVideoRenderers(item, out, seen, limit);
+      collectFallbackRenderers(item, out, seen, limit);
     }
     return;
   }
 
-  if (node.videoRenderer && typeof node.videoRenderer === 'object') {
-    const vr = node.videoRenderer;
-    const id = typeof vr.videoId === 'string' ? vr.videoId.trim() : '';
-    if (/^[a-zA-Z0-9_-]{11}$/.test(id) && !seen.has(id)) {
-      const title = extractText(vr.title);
-      if (title) {
-        seen.add(id);
-        const channel =
-          extractText(vr.ownerText) ||
-          extractText(vr.longBylineText) ||
-          extractText(vr.shortBylineText) ||
-          'YouTube';
-        const durationText = extractText(vr.lengthText);
-        const durationSec = parseDurationText(durationText);
-        const thumbs = vr.thumbnail?.thumbnails;
-        const bestThumb =
-          (Array.isArray(thumbs) && thumbs.length > 0 && thumbs[thumbs.length - 1]?.url) ||
-          `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+  const candidate =
+    normalizeRenderer(node.videoRenderer) ||
+    normalizeRenderer(node.compactVideoRenderer) ||
+    normalizeLockup(node.lockupViewModel);
 
-        out.push({
-          id,
-          title,
-          channel,
-          durationSec,
-          durationText: durationText || (durationSec > 0 ? formatDuration(durationSec) : 'LIVE'),
-          thumbnail: bestThumb.startsWith('//') ? `https:${bestThumb}` : bestThumb,
-          views: 0,
-        });
-      }
-    }
+  if (candidate && !seen.has(candidate.id)) {
+    seen.add(candidate.id);
+    out.push(candidate);
     return;
   }
 
   for (const val of Object.values(node)) {
     if (out.length >= limit) break;
     if (val && typeof val === 'object') {
-      collectVideoRenderers(val, out, seen, limit);
+      collectFallbackRenderers(val, out, seen, limit);
     }
   }
 }
@@ -213,8 +300,8 @@ async function fetchOEmbedMeta(videoId) {
     channel: String(data.author_name || 'YouTube').trim(),
     durationSec: 0,
     durationText: '',
+    viewsText: '',
     thumbnail: data.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-    views: 0,
   };
 }
 
@@ -223,7 +310,6 @@ export async function getVideoMeta(videoId) {
   const cached = getCached(cacheKey);
   if (cached) return cached;
 
-  // Try oEmbed first (fast, official, reliable)
   try {
     const meta = await fetchOEmbedMeta(videoId);
     setCached(cacheKey, meta);
@@ -235,13 +321,13 @@ export async function getVideoMeta(videoId) {
       channel: 'YouTube',
       durationSec: 0,
       durationText: '',
+      viewsText: '',
       thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-      views: 0,
     };
   }
 }
 
-export async function searchYouTube(rawQuery, limit = 16) {
+export async function searchYouTube(rawQuery, limit = 18, { filter = 'all' } = {}) {
   const query = String(rawQuery || '').trim();
   if (!query) return [];
 
@@ -251,11 +337,22 @@ export async function searchYouTube(rawQuery, limit = 16) {
     return [meta];
   }
 
-  const normalizedKey = `q:${query.toLowerCase()}:${limit}`;
+  let effectiveQuery = query;
+  if (filter === 'songs' && !/\b(song|audio|lyrics|music|official)\b/i.test(query)) {
+    effectiveQuery = `${query} song`;
+  } else if (filter === 'official' && !/\bofficial\b/i.test(query)) {
+    effectiveQuery = `${query} official video`;
+  }
+
+  const normalizedKey = `q:${effectiveQuery.toLowerCase()}:${filter}:${limit}`;
   const cached = getCached(normalizedKey);
   if (cached) return cached;
 
-  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&hl=en&gl=US`;
+  // sp=EgIQAQ%3D%3D restricts YouTube search cleanly to Videos only (no channels/playlists cluttering top slots)
+  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(
+    effectiveQuery
+  )}&sp=EgIQAQ%253D%253D&hl=en`;
+
   const res = await fetch(url, {
     headers: YT_HEADERS,
     signal: AbortSignal.timeout(9000),
@@ -270,8 +367,91 @@ export async function searchYouTube(rawQuery, limit = 16) {
     throw new Error('Could not parse YouTube search response');
   }
 
-  const items = [];
-  collectVideoRenderers(initialData, items, new Set(), limit);
+  let items = extractPrimarySearchResults(initialData, limit);
+  if (items.length < 4) {
+    const seen = new Set(items.map((i) => i.id));
+    collectFallbackRenderers(initialData, items, seen, limit);
+  }
+
   setCached(normalizedKey, items);
   return items;
+}
+
+export async function suggestYouTube(rawQuery) {
+  const query = String(rawQuery || '').trim();
+  if (query.length < 2 || extractVideoId(query)) return [];
+
+  const cacheKey = `sug:${query.toLowerCase()}`;
+  const cached = getCached(cacheKey);
+  if (cached) return cached;
+
+  const url = `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${encodeURIComponent(
+    query
+  )}`;
+  const res = await fetch(url, {
+    headers: YT_HEADERS,
+    signal: AbortSignal.timeout(4000),
+  });
+  if (!res.ok) return [];
+  const data = await res.json();
+  const suggestions = Array.isArray(data?.[1])
+    ? data[1].filter((s) => typeof s === 'string').slice(0, 7)
+    : [];
+
+  setCached(cacheKey, suggestions);
+  return suggestions;
+}
+
+export async function discoverYouTube(rawCategory = 'trending', limit = 16) {
+  const key = DISCOVER_CATEGORIES[rawCategory] ? rawCategory : 'trending';
+  const cacheKey = `disc:${key}:${limit}`;
+  const cached = getCached(cacheKey, DISCOVER_CACHE_TTL_MS);
+  if (cached) return cached;
+
+  const items = await searchYouTube(DISCOVER_CATEGORIES[key].query, limit, { filter: 'all' });
+  setCached(cacheKey, items);
+  return items;
+}
+
+export async function getRelatedVideos(videoId, limit = 10) {
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(String(videoId || ''))) return [];
+  const cacheKey = `rel:${videoId}:${limit}`;
+  const cached = getCached(cacheKey, DISCOVER_CACHE_TTL_MS);
+  if (cached) return cached;
+
+  const url = `https://www.youtube.com/watch?v=${videoId}&hl=en`;
+  const res = await fetch(url, {
+    headers: YT_HEADERS,
+    signal: AbortSignal.timeout(9000),
+  });
+  if (!res.ok) return [];
+
+  const html = await res.text();
+  const initialData = extractInitialDataJson(html);
+  if (!initialData) return [];
+
+  const secondary =
+    initialData?.contents?.twoColumnWatchNextResults?.secondaryResults?.secondaryResults
+      ?.results || [];
+
+  const out = [];
+  const seen = new Set([videoId]);
+
+  for (const entry of secondary) {
+    if (out.length >= limit) break;
+    const item =
+      normalizeRenderer(entry?.compactVideoRenderer) ||
+      normalizeLockup(entry?.lockupViewModel);
+    if (item && !seen.has(item.id)) {
+      seen.add(item.id);
+      out.push(item);
+    }
+  }
+
+  if (out.length < 4) {
+    collectFallbackRenderers(secondary, out, seen, limit);
+  }
+
+  setCached(cacheKey, out);
+  return out;
 }
