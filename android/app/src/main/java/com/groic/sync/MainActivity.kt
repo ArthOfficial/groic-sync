@@ -74,9 +74,10 @@ class MainActivity : AppCompatActivity() {
             // Clean Chrome mobile UA (without '; wv') so YouTube embeds & sign-in work properly
             settings.userAgentString = settings.userAgentString.replace("; wv", "")
 
+            val targetWebView = this
             CookieManager.getInstance().apply {
                 setAcceptCookie(true)
-                setAcceptThirdPartyCookies(this@apply, true)
+                setAcceptThirdPartyCookies(targetWebView, true)
             }
 
             addJavascriptInterface(GroicJsBridge(), "GroicAndroid")
