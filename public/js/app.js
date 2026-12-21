@@ -118,6 +118,7 @@ const els = {
   shareRoomBtn: $('share-room-btn'),
 
   playerStage: $('player-stage'),
+  guestPlayerLock: $('guest-player-lock'),
   emptyStage: $('empty-stage'),
   emptySearchCta: $('empty-search-cta'),
   audioUnlockOverlay: $('audio-unlock-overlay'),
@@ -128,6 +129,7 @@ const els = {
   trackTitle: $('track-title'),
   trackMeta: $('track-meta'),
   qualitySelect: $('quality-select'),
+  fullscreenBtn: $('fullscreen-btn'),
   compactModeBtn: $('compact-mode-btn'),
   wakeLockBtn: $('wake-lock-btn'),
   timeCurrent: $('time-current'),
@@ -554,8 +556,9 @@ function applyFullRoomState(state, { forceSeek = false } = {}) {
   els.playIcon.classList.toggle('hidden', playing);
   els.pauseIcon.classList.toggle('hidden', !playing);
 
-  // Permission-gated buttons
+  // Permission-gated buttons & guest YouTube IFrame interaction lock
   const allowed = canControl();
+  els.guestPlayerLock.classList.toggle('hidden', !hasTrack || allowed);
   els.playPauseBtn.disabled = !hasTrack || !allowed;
   els.prevBtn.disabled = !hasTrack || !allowed;
   els.nextBtn.disabled = !hasTrack || !allowed;
@@ -1140,6 +1143,26 @@ els.emptySearchCta.addEventListener('click', () => {
 
 els.audioUnlockBtn.addEventListener('click', () => {
   syncPlayer.unlockAndSync();
+});
+
+let lastGuestLockHintAt = 0;
+els.guestPlayerLock.addEventListener('click', () => {
+  const now = Date.now();
+  if (now - lastGuestLockHintAt > 2500) {
+    lastGuestLockHintAt = now;
+    showToast('Host-only mode: timeline is locked to host (change your quality or volume below)');
+  }
+});
+
+els.fullscreenBtn.addEventListener('click', () => {
+  const target = els.playerStage.querySelector('.player-frame') || els.playerStage;
+  if (document.fullscreenElement) {
+    document.exitFullscreen?.().catch(() => {});
+  } else if (target.requestFullscreen) {
+    target.requestFullscreen().catch(() => {});
+  } else if (target.webkitRequestFullscreen) {
+    target.webkitRequestFullscreen();
+  }
 });
 
 els.qualitySelect.addEventListener('change', () => {

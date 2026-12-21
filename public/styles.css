@@ -627,6 +627,16 @@ button,
   border: 0;
 }
 
+/* Blocks accidental guest taps/double-tap +10s/scrubbing inside YouTube IFrame in Host-only mode */
+.guest-player-lock {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: transparent;
+  cursor: default;
+  touch-action: manipulation;
+}
+
 .stage-overlay {
   position: absolute;
   inset: 0;
