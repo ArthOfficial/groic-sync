@@ -8,6 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -39,15 +43,34 @@ class PlaybackForegroundService : Service() {
     }
 
     private lateinit var mediaSession: MediaSessionCompat
+    private lateinit var audioManager: AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     private var currentTitle: String = "Groic Room"
     private var currentArtist: String = "Listening together"
     private var isPlaying: Boolean = false
 
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (isPlaying) {
+                    mediaActionListener?.invoke("pause")
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                // Keep synced with room state when focus returns
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
         mediaSession = MediaSessionCompat(this, "GroicSyncSession").apply {
             setCallback(object : MediaSessionCompat.Callback() {
@@ -74,7 +97,8 @@ class PlaybackForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                releaseWakeLock()
+                abandonAudioFocus()
+                releaseLocks()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -96,7 +120,14 @@ class PlaybackForegroundService : Service() {
                 currentArtist = intent?.getStringExtra(EXTRA_ARTIST)?.ifBlank { "Listening together" } ?: currentArtist
                 isPlaying = intent?.getBooleanExtra(EXTRA_IS_PLAYING, false) ?: false
 
-                if (isPlaying) acquireWakeLock() else releaseWakeLock()
+                if (isPlaying) {
+                    requestAudioFocus()
+                    acquireLocks()
+                } else {
+                    abandonAudioFocus()
+                    releaseLocks()
+                }
+
                 updateMediaSessionState()
                 val notification = buildNotification()
 
@@ -113,6 +144,41 @@ class PlaybackForegroundService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    private fun requestAudioFocus() {
+        if (hasAudioFocus) return
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(audioFocusChangeListener)
+                .build()
+            audioFocusRequest = req
+            audioManager.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                audioFocusChangeListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN
+            )
+        }
+        hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun abandonAudioFocus() {
+        if (!hasAudioFocus) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(audioFocusChangeListener)
+        }
+        hasAudioFocus = false
     }
 
     private fun updateMediaSessionState() {
@@ -200,25 +266,49 @@ class PlaybackForegroundService : Service() {
         }
     }
 
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GroicSync::PlaybackLock").apply {
-            setReferenceCounted(false)
-            acquire(6 * 60 * 60 * 1000L) // max 6 hours safety cap
+    private fun acquireLocks() {
+        if (wakeLock?.isHeld != true) {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GroicSync::PlaybackLock").apply {
+                setReferenceCounted(false)
+                acquire(6 * 60 * 60 * 1000L)
+            }
+        }
+        if (wifiLock?.isHeld != true) {
+            try {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm.createWifiLock(mode, "GroicSync::WifiLock").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 
-    private fun releaseWakeLock() {
+    private fun releaseLocks() {
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {
         }
         wakeLock = null
+
+        try {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        } catch (_: Exception) {
+        }
+        wifiLock = null
     }
 
     override fun onDestroy() {
-        releaseWakeLock()
+        abandonAudioFocus()
+        releaseLocks()
         mediaSession.isActive = false
         mediaSession.release()
         super.onDestroy()

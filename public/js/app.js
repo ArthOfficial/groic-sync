@@ -70,7 +70,13 @@ let selectedControlChoice = 'host';
 let isSeekingLocally = false;
 let isCompactMode = false;
 let searchResults = [];
-let searchDebounce = null;
+let activeDiscoverCategory = 'trending';
+let activeSearchFilter = 'all';
+let isInSearchMode = false;
+let searchSeq = 0;
+let searchAbortController = null;
+let suggestAbortController = null;
+let suggestDebounce = null;
 let inviteCodeFromUrl = null;
 let currentRttMs = 0;
 
@@ -136,6 +142,8 @@ const els = {
   volOnIcon: $('vol-on-icon'),
   volOffIcon: $('vol-off-icon'),
   volumeSlider: $('volume-slider'),
+  moreReactBtn: $('more-react-btn'),
+  moreReactTray: $('more-react-tray'),
 
   queueBadge: $('queue-badge'),
   chatBadge: $('chat-badge'),
@@ -143,12 +151,21 @@ const els = {
 
   searchForm: $('search-form'),
   searchInput: $('search-input'),
+  searchClearBtn: $('search-clear-btn'),
+  searchSuggestions: $('search-suggestions'),
+  discoverChips: $('discover-chips'),
+  relatedChip: $('related-chip'),
+  searchFilterRow: $('search-filter-row'),
   searchStatus: $('search-status'),
   searchResults: $('search-results'),
 
+  nowPlayingQueueCard: $('now-playing-queue-card'),
+  nowPlayingQueueBody: $('now-playing-queue-body'),
+  autoplayToggleBtn: $('autoplay-toggle-btn'),
   suggestionsSection: $('suggestions-section'),
   suggestionsCount: $('suggestions-count'),
   suggestionsList: $('suggestions-list'),
+  queueHeading: $('queue-heading'),
   clearQueueBtn: $('clear-queue-btn'),
   queueList: $('queue-list'),
 
@@ -366,7 +383,7 @@ socket.on('chat:message', (msg) => {
 });
 
 socket.on('chat:reaction', (payload) => {
-  spawnFloatingReaction(payload.emoji);
+  spawnFloatingReaction(payload);
 });
 
 // ==================== ROOM LIFECYCLE ====================
@@ -381,15 +398,22 @@ function enterRoomView(state) {
   window.history.replaceState({}, '', url.toString());
 
   saveRecentRoom(state.code, state.name);
+  syncPlayer.setInRoom(true);
   syncPlayer.init().then(() => {
     applyFullRoomState(state, { forceSeek: true });
   });
   applyFullRoomState(state, { forceSeek: true });
+
+  // Load YouTube-style Home / Discover music feed immediately if not searching
+  if (!isInSearchMode) {
+    loadDiscoverFeed(activeDiscoverCategory);
+  }
 }
 
 function exitRoomView() {
   roomState = null;
   unreadChat = 0;
+  syncPlayer.setInRoom(false);
   syncPlayer.applyRoomState(null, null, false);
   els.roomView.classList.add('hidden');
   els.lobbyView.classList.remove('hidden');
@@ -461,6 +485,12 @@ function applyFullRoomState(state, { forceSeek = false } = {}) {
     forceSeek: forceSeek || prevTrackId !== (state.currentTrack?.id || null),
   });
 
+  // Show "Up Next" related videos chip whenever a song is playing
+  els.relatedChip.classList.toggle('hidden', !hasTrack);
+  if (hasTrack && prevTrackId !== state.currentTrack.id && !isInSearchMode && activeDiscoverCategory === 'related') {
+    loadDiscoverFeed('related');
+  }
+
   renderQueue();
   renderMembers();
   if (prevMsgCount !== state.messages.length) {
@@ -494,15 +524,17 @@ function renderSearchResults() {
            <button type="button" class="btn btn-secondary btn-xs" data-action="enqueue" data-idx="${idx}">+ Queue</button>`
         : `<button type="button" class="btn btn-secondary btn-xs" data-action="enqueue" data-idx="${idx}">Suggest</button>`;
 
+      const subLine = [item.channel, item.viewsText].filter(Boolean).join(' · ');
+
       return `
         <div class="track-row">
-          <div class="thumb-wrap">
+          <div class="thumb-wrap is-clickable" data-action="${allowed ? 'play-now' : 'enqueue'}" data-idx="${idx}" title="${allowed ? 'Play now' : 'Suggest track'}">
             <img src="${escapeHtml(item.thumbnail)}" alt="" loading="lazy" />
             ${item.durationText ? `<span class="duration-tag">${escapeHtml(item.durationText)}</span>` : ''}
           </div>
           <div class="row-info">
             <div class="row-title">${escapeHtml(item.title)}</div>
-            <div class="row-sub">${escapeHtml(item.channel)}</div>
+            <div class="row-sub">${escapeHtml(subLine)}</div>
           </div>
           <div class="row-actions">${actions}</div>
         </div>
@@ -514,6 +546,31 @@ function renderSearchResults() {
 function renderQueue() {
   if (!roomState) return;
   const allowed = canControl();
+
+  // Pinned Now Playing card + Autoplay toggle
+  const current = roomState.currentTrack;
+  els.nowPlayingQueueCard.classList.toggle('hidden', !current);
+  els.autoplayToggleBtn.textContent = roomState.autoplay ? 'Autoplay: On' : 'Autoplay: Off';
+  els.autoplayToggleBtn.classList.toggle('is-open', Boolean(roomState.autoplay));
+  els.autoplayToggleBtn.disabled = !allowed;
+
+  if (current) {
+    const eqHtml = roomState.playback?.isPlaying
+      ? '<span class="eq-bars" aria-hidden="true"><span></span><span></span><span></span></span>'
+      : '';
+    els.nowPlayingQueueBody.innerHTML = `
+      <div class="track-row">
+        <div class="thumb-wrap">
+          <img src="${escapeHtml(current.thumbnail)}" alt="" />
+          ${current.durationText ? `<span class="duration-tag">${escapeHtml(current.durationText)}</span>` : ''}
+        </div>
+        <div class="row-info">
+          <div class="row-title">${eqHtml}${escapeHtml(current.title)}</div>
+          <div class="row-sub">${escapeHtml(current.channel)} · added by ${escapeHtml(current.addedBy)}</div>
+        </div>
+      </div>
+    `;
+  }
 
   // Suggestions inbox (visible to everyone if non-empty, actionable by host/controllers)
   const suggestions = roomState.suggestions || [];
@@ -538,11 +595,16 @@ function renderQueue() {
     .join('');
 
   const queue = roomState.queue || [];
+  const totalSec = queue.reduce((sum, t) => sum + (Number(t.durationSec) || 0), 0);
+  els.queueHeading.textContent = queue.length
+    ? `Upcoming (${queue.length}${totalSec > 0 ? ` · ${formatTime(totalSec)}` : ''})`
+    : 'Upcoming Playlist';
   els.clearQueueBtn.classList.toggle('hidden', !allowed || queue.length === 0);
 
   if (!queue.length) {
-    els.queueList.innerHTML =
-      '<div class="empty-list">Queue is empty. Search YouTube to add songs up next.</div>';
+    els.queueList.innerHTML = roomState.autoplay
+      ? '<div class="empty-list">Queue is empty — Autoplay will play a related song next, or add tracks from YouTube.</div>'
+      : '<div class="empty-list">Queue is empty. Add tracks from the YouTube tab.</div>';
     return;
   }
 
@@ -553,6 +615,9 @@ function renderQueue() {
            <button type="button" class="btn btn-secondary btn-xs" data-q-up="${escapeHtml(item.uid)}" ${
              idx === 0 ? 'disabled' : ''
            } title="Move up">↑</button>
+           <button type="button" class="btn btn-secondary btn-xs" data-q-down="${escapeHtml(item.uid)}" ${
+             idx === queue.length - 1 ? 'disabled' : ''
+           } title="Move down">↓</button>
            <button type="button" class="btn btn-secondary btn-xs" data-q-remove="${escapeHtml(item.uid)}" title="Remove">✕</button>`
         : '';
       return `
@@ -639,27 +704,137 @@ function appendChatMessage(msg) {
   els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
 }
 
-function spawnFloatingReaction(emoji) {
-  const el = document.createElement('span');
+function spawnFloatingReaction(payload) {
+  const emoji = typeof payload === 'string' ? payload : payload?.emoji;
+  if (!emoji) return;
+  const sender = payload?.clientId === clientId ? 'You' : payload?.sender || '';
+  const suffix = emoji === '👍' && sender ? `${sender} liked` : sender;
+
+  const el = document.createElement('div');
   el.className = 'floating-reaction';
-  el.textContent = emoji;
-  el.style.left = `${14 + Math.random() * 72}%`;
+  el.style.left = `${18 + Math.random() * 64}%`;
+  el.innerHTML = `<span class="floating-reaction-emoji">${escapeHtml(emoji)}</span>${
+    suffix ? `<span class="floating-reaction-name">${escapeHtml(suffix)}</span>` : ''
+  }`;
   els.reactionLayer.appendChild(el);
-  setTimeout(() => el.remove(), 1900);
+  setTimeout(() => el.remove(), 2350);
 }
 
-// ==================== SEARCH ====================
+// ==================== YOUTUBE DISCOVER, AUTOCOMPLETE & SEARCH ====================
 
-async function runYouTubeSearch(rawQuery) {
+function hideSuggestions() {
+  els.searchSuggestions.classList.add('hidden');
+  els.searchSuggestions.innerHTML = '';
+}
+
+function setFeedMode(inSearch) {
+  isInSearchMode = inSearch;
+  els.discoverChips.classList.toggle('hidden', inSearch);
+  els.searchFilterRow.classList.toggle('hidden', !inSearch);
+  els.searchClearBtn.classList.toggle('hidden', !els.searchInput.value.trim());
+}
+
+async function loadDiscoverFeed(category = 'trending') {
+  activeDiscoverCategory = category;
+  setFeedMode(false);
+  hideSuggestions();
+
+  els.discoverChips.querySelectorAll('.chip').forEach((chip) => {
+    chip.classList.toggle('active', chip.dataset.category === category);
+  });
+
+  if (searchAbortController) searchAbortController.abort();
+  searchAbortController = new AbortController();
+  const reqId = ++searchSeq;
+
+  els.searchStatus.classList.remove('hidden');
+  els.searchStatus.textContent =
+    category === 'related' ? 'Loading related YouTube songs...' : 'Loading YouTube music feed...';
+
+  try {
+    let url = `/api/discover?category=${encodeURIComponent(category)}`;
+    if (category === 'related' && roomState?.currentTrack?.id) {
+      url = `/api/related?id=${encodeURIComponent(roomState.currentTrack.id)}`;
+    }
+    const res = await fetch(url, { signal: searchAbortController.signal });
+    const data = await res.json();
+    if (reqId !== searchSeq) return;
+    if (!res.ok) throw new Error(data.error || 'Could not load feed');
+
+    searchResults = data.items || [];
+    if (!searchResults.length) {
+      els.searchStatus.textContent = 'No videos loaded. Try searching any song above.';
+      return;
+    }
+    els.searchStatus.classList.add('hidden');
+    renderSearchResults();
+  } catch (err) {
+    if (err?.name === 'AbortError' || reqId !== searchSeq) return;
+    els.searchStatus.textContent = 'Could not load feed. Search any song or paste a YouTube link.';
+  }
+}
+
+async function fetchAutocomplete(rawQuery) {
   const query = String(rawQuery || '').trim();
-  if (!query) return;
+  if (query.length < 2 || query.includes('youtu')) {
+    hideSuggestions();
+    return;
+  }
+
+  if (suggestAbortController) suggestAbortController.abort();
+  suggestAbortController = new AbortController();
+
+  try {
+    const res = await fetch(`/api/suggest?q=${encodeURIComponent(query)}`, {
+      signal: suggestAbortController.signal,
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const list = data.suggestions || [];
+    if (!list.length || els.searchInput.value.trim() !== query) {
+      hideSuggestions();
+      return;
+    }
+    els.searchSuggestions.innerHTML = list
+      .map(
+        (s) =>
+          `<button type="button" class="suggest-item" data-suggest="${escapeHtml(s)}"><span>⌕</span><span>${escapeHtml(
+            s
+          )}</span></button>`
+      )
+      .join('');
+    els.searchSuggestions.classList.remove('hidden');
+  } catch {
+    // ignore aborted/failed autocomplete
+  }
+}
+
+async function runYouTubeSearch(rawQuery, { filter = activeSearchFilter } = {}) {
+  const query = String(rawQuery || '').trim();
+  hideSuggestions();
+
+  if (!query) {
+    loadDiscoverFeed(activeDiscoverCategory);
+    return;
+  }
+
+  activeSearchFilter = filter;
+  setFeedMode(true);
+
+  if (searchAbortController) searchAbortController.abort();
+  searchAbortController = new AbortController();
+  const reqId = ++searchSeq;
 
   els.searchStatus.classList.remove('hidden');
   els.searchStatus.textContent = `Searching YouTube for "${query}"...`;
 
   try {
-    const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
+    const res = await fetch(
+      `/api/search?q=${encodeURIComponent(query)}&filter=${encodeURIComponent(filter)}`,
+      { signal: searchAbortController.signal }
+    );
     const data = await res.json();
+    if (reqId !== searchSeq) return;
     if (!res.ok) {
       throw new Error(data.error || 'Search failed');
     }
@@ -672,7 +847,9 @@ async function runYouTubeSearch(rawQuery) {
     }
     els.searchStatus.classList.add('hidden');
     renderSearchResults();
+    els.searchResults.scrollTop = 0;
   } catch (err) {
+    if (err?.name === 'AbortError' || reqId !== searchSeq) return;
     els.searchStatus.textContent = err.message || 'Search failed. Try again.';
   }
 }
@@ -936,27 +1113,73 @@ document.querySelectorAll('.tab-btn').forEach((btn) => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
-// Search
+// Search, Autocomplete & Discover Feed
 els.searchForm.addEventListener('submit', (e) => {
   e.preventDefault();
-  clearTimeout(searchDebounce);
+  clearTimeout(suggestDebounce);
+  els.searchInput.blur();
   runYouTubeSearch(els.searchInput.value);
 });
 
 els.searchInput.addEventListener('input', () => {
   const val = els.searchInput.value.trim();
-  clearTimeout(searchDebounce);
-  if (val.length >= 3 && (val.includes('youtu') || val.length >= 4)) {
-    searchDebounce = setTimeout(() => runYouTubeSearch(val), 450);
+  els.searchClearBtn.classList.toggle('hidden', !val);
+  clearTimeout(suggestDebounce);
+
+  if (!val) {
+    hideSuggestions();
+    loadDiscoverFeed(activeDiscoverCategory);
+    return;
+  }
+
+  // If user pasted a YouTube link directly, resolve it immediately
+  if (val.includes('youtu.be/') || val.includes('youtube.com/')) {
+    hideSuggestions();
+    runYouTubeSearch(val);
+    return;
+  }
+
+  // Show live YouTube autocomplete suggestions instead of overwriting results mid-word
+  suggestDebounce = setTimeout(() => fetchAutocomplete(val), 220);
+});
+
+els.searchClearBtn.addEventListener('click', () => {
+  els.searchInput.value = '';
+  els.searchClearBtn.classList.add('hidden');
+  hideSuggestions();
+  loadDiscoverFeed(activeDiscoverCategory);
+  els.searchInput.focus();
+});
+
+els.searchSuggestions.addEventListener('click', (e) => {
+  const item = e.target.closest('[data-suggest]');
+  if (!item) return;
+  const q = item.dataset.suggest || '';
+  els.searchInput.value = q;
+  els.searchClearBtn.classList.remove('hidden');
+  runYouTubeSearch(q);
+});
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.search-box-wrap')) {
+    hideSuggestions();
   }
 });
 
-document.querySelectorAll('.quick-chips .chip').forEach((chip) => {
-  chip.addEventListener('click', () => {
-    const q = chip.dataset.query || '';
-    els.searchInput.value = q;
-    runYouTubeSearch(q);
+els.discoverChips.addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-category]');
+  if (!chip) return;
+  loadDiscoverFeed(chip.dataset.category);
+});
+
+els.searchFilterRow.addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-filter]');
+  if (!chip) return;
+  const filter = chip.dataset.filter || 'all';
+  els.searchFilterRow.querySelectorAll('.chip').forEach((c) => {
+    c.classList.toggle('active', c === chip);
   });
+  runYouTubeSearch(els.searchInput.value, { filter });
 });
 
 els.searchResults.addEventListener('click', (e) => {
@@ -981,6 +1204,15 @@ els.searchResults.addEventListener('click', (e) => {
 });
 
 // Queue & Suggestions actions
+els.autoplayToggleBtn.addEventListener('click', () => {
+  if (!roomState || !canControl()) return;
+  const nextVal = !roomState.autoplay;
+  socket.emit('room:autoplay', { enabled: nextVal }, (res) => {
+    if (res?.error) showToast(res.error);
+    else showToast(nextVal ? 'Autoplay related songs ON' : 'Autoplay OFF');
+  });
+});
+
 els.suggestionsList.addEventListener('click', (e) => {
   const approve = e.target.closest('[data-sug-approve]');
   if (approve) {
@@ -1008,6 +1240,11 @@ els.queueList.addEventListener('click', (e) => {
     socket.emit('queue:move', { uid: upBtn.dataset.qUp, direction: 'up' });
     return;
   }
+  const downBtn = e.target.closest('[data-q-down]');
+  if (downBtn) {
+    socket.emit('queue:move', { uid: downBtn.dataset.qDown, direction: 'down' });
+    return;
+  }
   const remBtn = e.target.closest('[data-q-remove]');
   if (remBtn) {
     socket.emit('queue:remove', { uid: remBtn.dataset.qRemove });
@@ -1020,7 +1257,7 @@ els.clearQueueBtn.addEventListener('click', () => {
   });
 });
 
-// Chat & Reactions
+// Chat & Always-Visible Reactions
 els.chatForm.addEventListener('submit', (e) => {
   e.preventDefault();
   const text = els.chatInput.value.trim();
@@ -1031,10 +1268,22 @@ els.chatForm.addEventListener('submit', (e) => {
   });
 });
 
-document.querySelectorAll('.react-btn').forEach((btn) => {
+document.querySelectorAll('.react-btn, .live-react-btn[data-emoji]').forEach((btn) => {
   btn.addEventListener('click', () => {
     socket.emit('chat:react', { emoji: btn.dataset.emoji });
+    if (btn.closest('#more-react-tray')) {
+      els.moreReactTray.classList.add('hidden');
+      els.moreReactBtn.classList.remove('is-open');
+      els.moreReactBtn.setAttribute('aria-expanded', 'false');
+    }
   });
+});
+
+els.moreReactBtn.addEventListener('click', () => {
+  const opening = els.moreReactTray.classList.contains('hidden');
+  els.moreReactTray.classList.toggle('hidden', !opening);
+  els.moreReactBtn.classList.toggle('is-open', opening);
+  els.moreReactBtn.setAttribute('aria-expanded', String(opening));
 });
 
 // People actions

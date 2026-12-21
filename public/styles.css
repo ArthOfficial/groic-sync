@@ -674,26 +674,220 @@ button,
 
 .floating-reaction {
   position: absolute;
-  bottom: 10px;
-  font-size: 26px;
-  line-height: 1;
-  animation: floatUp 1.8s var(--ease-out) forwards;
+  bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px 5px 8px;
+  border-radius: 999px;
+  background: rgba(17, 17, 22, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(6px);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  animation: floatUp 2.3s var(--ease-out) forwards;
   will-change: transform, opacity;
+}
+
+.floating-reaction-emoji {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.floating-reaction-name {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.92);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @keyframes floatUp {
   0% {
     opacity: 0;
-    transform: translateY(10px) scale(0.75);
+    transform: translate(-50%, 14px) scale(0.75);
   }
-  15% {
+  12% {
     opacity: 1;
-    transform: translateY(-10px) scale(1.1);
+    transform: translate(-50%, -8px) scale(1.06);
+  }
+  75% {
+    opacity: 0.96;
   }
   100% {
     opacity: 0;
-    transform: translateY(-140px) scale(0.95);
+    transform: translate(-50%, -155px) scale(0.95);
   }
+}
+
+/* ==================== LIVE REACTION STRIP ==================== */
+
+.live-react-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.live-react-btn {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 9px;
+  font-size: 16px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 100ms var(--ease-out), background 120ms, border-color 120ms;
+}
+
+.live-react-btn:active {
+  transform: scale(0.88);
+  background: var(--surface-3);
+}
+
+.live-react-more {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.live-react-more.is-open {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.more-react-tray {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  padding-top: 4px;
+}
+
+/* ==================== SEARCH AUTOCOMPLETE & FILTERS ==================== */
+
+.search-box-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.search-input-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+
+.search-input-wrap input {
+  padding-right: 34px;
+}
+
+.search-clear-btn {
+  position: absolute;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 50%;
+  background: var(--surface-3);
+  color: var(--text-muted);
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.suggest-dropdown {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+  overflow: hidden;
+  z-index: 25;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
+}
+
+.suggest-item {
+  width: 100%;
+  text-align: left;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  padding: 10px 13px;
+  font-size: 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.suggest-item:last-child {
+  border-bottom: none;
+}
+
+.suggest-item:active {
+  background: var(--surface-3);
+}
+
+.chip.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.thumb-wrap.is-clickable {
+  cursor: pointer;
+}
+
+.now-playing-card {
+  background: var(--surface);
+  border: 1px solid rgba(255, 90, 54, 0.35);
+  border-radius: 12px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.eq-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+  margin-right: 4px;
+}
+
+.eq-bars span {
+  width: 3px;
+  background: var(--accent);
+  border-radius: 2px;
+  animation: eqBounce 0.9s ease-in-out infinite alternate;
+}
+
+.eq-bars span:nth-child(2) {
+  animation-delay: 0.25s;
+}
+
+.eq-bars span:nth-child(3) {
+  animation-delay: 0.5s;
+}
+
+@keyframes eqBounce {
+  from { height: 3px; }
+  to { height: 12px; }
 }
 
 /* ==================== TRANSPORT DECK ==================== */
@@ -1306,11 +1500,13 @@ button,
     background: var(--accent-hover);
   }
   .btn-secondary:hover:not(:disabled),
-  .chip:hover,
+  .chip:hover:not(.active),
   .pill-btn:hover,
   .code-chip:hover,
   .sync-chip:hover,
-  .react-btn:hover {
+  .react-btn:hover,
+  .live-react-btn:hover,
+  .suggest-item:hover {
     background: var(--surface-3);
   }
   .icon-btn:hover:not(:disabled) {

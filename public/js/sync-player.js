@@ -50,6 +50,7 @@ export class SyncPlayer {
     this.currentTrack = null;
     this.targetPlayback = { isPlaying: false, position: 0, updatedAt: Date.now(), rate: 1 };
     this.canControl = false;
+    this.inRoom = false;
 
     this.loadedVideoId = null;
     this.suppressEventsUntil = 0;
@@ -57,9 +58,42 @@ export class SyncPlayer {
     this.autoplayCheckTimer = null;
     this.wakeLock = null;
     this.wakeLockWanted = false;
+    this.bgWatchdog = null;
 
     this.bindMediaSession();
     this.bindAndroidBridge();
+    this.startBackgroundWatchdog();
+  }
+
+  setInRoom(inRoom) {
+    this.inRoom = Boolean(inRoom);
+    this.notifyAndroidBridge();
+  }
+
+  startBackgroundWatchdog() {
+    if (this.bgWatchdog) return;
+    // Inside Android background WebView, keep YouTube playing if Android/YouTube
+    // tries to auto-pause on app switch while the room itself is still playing.
+    this.bgWatchdog = setInterval(() => {
+      if (!window.GroicAndroid) return;
+      if (!this.isReady || !this.player || !this.currentTrack || !this.targetPlayback.isPlaying) {
+        return;
+      }
+      if (Date.now() < this.suppressEventsUntil) return;
+      const ytState = this.player.getPlayerState?.();
+      if (ytState === 2 || ytState === 5) {
+        const targetPos = this.getTargetPosition();
+        this.suppressLocalEvents(1100);
+        try {
+          if (Math.abs(this.getCurrentTime() - targetPos) > 1.2) {
+            this.player.seekTo(targetPos, true);
+          }
+          this.player.playVideo();
+        } catch {
+          // ignore
+        }
+      }
+    }, 1500);
   }
 
   async init() {
@@ -309,6 +343,16 @@ export class SyncPlayer {
     } else if (state === 2) {
       // Paused inside YouTube iframe
       if (this.canControl) {
+        // Ignore involuntary pause inside Android background WebView; let watchdog resume it
+        if (window.GroicAndroid && window.__groicAppInBackground && this.targetPlayback.isPlaying) {
+          this.suppressLocalEvents(1000);
+          try {
+            this.player.playVideo();
+          } catch {
+            // ignore
+          }
+          return;
+        }
         if (this.targetPlayback.isPlaying) {
           this.onUserPause?.(pos);
         }
@@ -426,6 +470,7 @@ export class SyncPlayer {
     try {
       bridge.updatePlayback(
         JSON.stringify({
+          inRoom: Boolean(this.inRoom),
           hasTrack: Boolean(this.currentTrack),
           title: this.currentTrack?.title || '',
           artist: this.currentTrack?.channel || 'Groic Room',
