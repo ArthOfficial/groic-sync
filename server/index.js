@@ -1,0 +1,509 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { Server } from 'socket.io';
+import { RoomManager, normalizeRoomCode } from './rooms.js';
+import { searchYouTube, getVideoMeta, extractVideoId } from './youtube.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.resolve(__dirname, '../public');
+const APK_PATH = path.resolve(__dirname, '../groic-debug.apk');
+
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || '0.0.0.0';
+const CORS_ORIGIN = process.env.CORS_ORIGIN
+  ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean)
+  : true;
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '100kb' }));
+
+// Lightweight security & caching headers
+app.use((req, res, next) => {
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: {
+    origin: CORS_ORIGIN,
+    methods: ['GET', 'POST'],
+  },
+  pingInterval: 15_000,
+  pingTimeout: 20_000,
+});
+
+const rooms = new RoomManager((room) => {
+  io.to(room.code).emit('room:state', rooms.serializeRoom(room));
+});
+
+function broadcastRoom(room) {
+  io.to(room.code).emit('room:state', rooms.serializeRoom(room));
+}
+
+function getLocalNetworkUrls(port) {
+  const urls = [];
+  const interfaces = os.networkInterfaces();
+  for (const entries of Object.values(interfaces)) {
+    if (!entries) continue;
+    for (const info of entries) {
+      if (info.family === 'IPv4' && !info.internal && !info.address.startsWith('169.254.')) {
+        urls.push(`http://${info.address}:${port}`);
+      }
+    }
+  }
+  return urls;
+}
+
+// --- REST API ---
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    rooms: rooms.getRoomCount(),
+    uptimeSec: Math.round(process.uptime()),
+    serverTime: Date.now(),
+  });
+});
+
+app.get('/api/network', (req, res) => {
+  const actualPort = server.address()?.port || PORT;
+  res.json({
+    port: actualPort,
+    lanUrls: getLocalNetworkUrls(actualPort),
+    origin: `${req.protocol}://${req.get('host')}`,
+  });
+});
+
+app.get('/api/apk', (_req, res) => {
+  const available = fs.existsSync(APK_PATH);
+  const sizeBytes = available ? fs.statSync(APK_PATH).size : 0;
+  res.json({ available, sizeBytes, url: '/download/groic.apk' });
+});
+
+app.get('/download/groic.apk', (_req, res) => {
+  if (!fs.existsSync(APK_PATH)) {
+    return res.status(404).json({ error: 'Android APK not built yet' });
+  }
+  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+  res.setHeader('Content-Disposition', 'attachment; filename="groic-sync.apk"');
+  return res.sendFile(APK_PATH);
+});
+
+app.get('/api/room/:code', (req, res) => {
+  const room = rooms.getRoom(req.params.code);
+  if (!room) {
+    return res.status(404).json({ exists: false });
+  }
+  return res.json({
+    exists: true,
+    code: room.code,
+    name: room.name,
+    memberCount: rooms.getOnlineMemberCount(room),
+    controlMode: room.controlMode,
+    currentTrack: room.currentTrack
+      ? {
+          id: room.currentTrack.id,
+          title: room.currentTrack.title,
+          channel: room.currentTrack.channel,
+          thumbnail: room.currentTrack.thumbnail,
+        }
+      : null,
+  });
+});
+
+app.get('/api/search', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (!q) {
+    return res.json({ query: '', items: [] });
+  }
+  if (q.length > 200) {
+    return res.status(400).json({ error: 'Search query too long' });
+  }
+
+  try {
+    const items = await searchYouTube(q, 16);
+    res.json({ query: q, items });
+  } catch (err) {
+    console.error('[search] failed:', err?.message || err);
+    const directId = extractVideoId(q);
+    if (directId) {
+      const meta = await getVideoMeta(directId);
+      return res.json({ query: q, items: [meta] });
+    }
+    res.status(502).json({
+      error: 'YouTube search is temporarily unavailable. You can still paste any YouTube link directly.',
+    });
+  }
+});
+
+// Serve static PWA files
+app.use(
+  express.static(PUBLIC_DIR, {
+    etag: true,
+    maxAge: process.env.NODE_ENV === 'production' ? '1h' : 0,
+  })
+);
+
+// SPA fallback for direct room links like /r/K7M4PX
+app.get(['/r/:code', '/room/:code'], (_req, res) => {
+  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+});
+
+// --- Socket.IO Real-Time Sync ---
+
+io.on('connection', (socket) => {
+  let activeCode = null;
+  let activeClientId = null;
+
+  const requireContext = () => {
+    if (!activeCode || !activeClientId) return null;
+    const room = rooms.getRoom(activeCode);
+    if (!room) return null;
+    return { room, clientId: activeClientId };
+  };
+
+  socket.on('clock:ping', (clientSentAt, ack) => {
+    if (typeof ack === 'function') {
+      ack({ serverTime: Date.now(), clientSentAt });
+    }
+  });
+
+  socket.on('room:create', (payload, ack) => {
+    const clientId = String(payload?.clientId || '').trim();
+    if (!clientId) {
+      return ack?.({ error: 'Missing client ID' });
+    }
+
+    if (activeCode) {
+      socket.leave(activeCode);
+      const prev = rooms.leaveBySocket(socket.id, { immediate: true });
+      if (prev) broadcastRoom(prev);
+    }
+
+    const room = rooms.createRoom({
+      name: payload?.roomName,
+      hostClientId: clientId,
+      hostSocketId: socket.id,
+      hostName: payload?.userName,
+      controlMode: payload?.controlMode,
+    });
+
+    activeCode = room.code;
+    activeClientId = clientId;
+    socket.join(room.code);
+
+    const state = rooms.serializeRoom(room);
+    ack?.({ ok: true, state });
+  });
+
+  socket.on('room:join', (payload, ack) => {
+    const code = normalizeRoomCode(payload?.code);
+    const clientId = String(payload?.clientId || '').trim();
+    if (!code || !clientId) {
+      return ack?.({ error: 'Enter a valid room code' });
+    }
+
+    if (activeCode && activeCode !== code) {
+      socket.leave(activeCode);
+      const prev = rooms.leaveBySocket(socket.id, { immediate: true });
+      if (prev) broadcastRoom(prev);
+    }
+
+    const room = rooms.joinRoom({
+      code,
+      clientId,
+      socketId: socket.id,
+      name: payload?.userName,
+    });
+
+    if (!room) {
+      return ack?.({ error: `Room "${code}" was not found. Check the code or create a new room.` });
+    }
+
+    activeCode = room.code;
+    activeClientId = clientId;
+    socket.join(room.code);
+
+    const state = rooms.serializeRoom(room);
+    ack?.({ ok: true, state });
+    socket.to(room.code).emit('room:state', state);
+  });
+
+  socket.on('room:leave', (_payload, ack) => {
+    if (activeCode) {
+      socket.leave(activeCode);
+      const prev = rooms.leaveBySocket(socket.id, { immediate: true });
+      activeCode = null;
+      if (prev) broadcastRoom(prev);
+    }
+    ack?.({ ok: true });
+  });
+
+  socket.on('room:sync', (ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    ack?.({ ok: true, state: rooms.serializeRoom(ctx.room) });
+  });
+
+  socket.on('member:rtt', (rttMs) => {
+    const ctx = requireContext();
+    if (!ctx) return;
+    rooms.updateMemberRtt(ctx.room, ctx.clientId, rttMs);
+  });
+
+  socket.on('queue:play-now', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.playNow(ctx.room, payload?.track, ctx.clientId);
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('queue:add', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.enqueueTrack(ctx.room, payload?.track, ctx.clientId, {
+      playNext: Boolean(payload?.playNext),
+    });
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true, mode: res.mode });
+  });
+
+  socket.on('queue:play-item', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.playFromQueue(ctx.room, payload?.uid, ctx.clientId);
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('queue:remove', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.removeQueueItem(ctx.room, payload?.uid, ctx.clientId);
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('queue:move', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.moveQueueItem(ctx.room, payload?.uid, payload?.direction, ctx.clientId);
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('queue:clear', (_payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.clearQueue(ctx.room, ctx.clientId);
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('suggestion:approve', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.approveSuggestion(ctx.room, payload?.uid, ctx.clientId, {
+      playNow: Boolean(payload?.playNow),
+    });
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('suggestion:dismiss', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.dismissSuggestion(ctx.room, payload?.uid, ctx.clientId);
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('player:play', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.setPlaybackState(
+      ctx.room,
+      { isPlaying: true, position: payload?.position },
+      ctx.clientId
+    );
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('player:pause', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.setPlaybackState(
+      ctx.room,
+      { isPlaying: false, position: payload?.position },
+      ctx.clientId
+    );
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('player:seek', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.seek(ctx.room, payload?.position, ctx.clientId);
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('player:next', (_payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.nextTrack(ctx.room, ctx.clientId, { fromEnded: false });
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('player:prev', (_payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.prevTrack(ctx.room, ctx.clientId);
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('player:ended', (payload) => {
+    const ctx = requireContext();
+    if (!ctx) return;
+    // Allow host (or any member in 'everyone' mode, or if host disconnected) to trigger auto-advance
+    const canAdvance =
+      rooms.canControl(ctx.room, ctx.clientId) ||
+      !ctx.room.members.get(ctx.room.hostId)?.online;
+    if (!canAdvance) return;
+
+    const res = rooms.nextTrack(ctx.room, ctx.clientId, {
+      fromEnded: true,
+      endedTrackUid: payload?.trackUid,
+    });
+    if (!res.ignored && !res.error) {
+      broadcastRoom(ctx.room);
+    }
+  });
+
+  socket.on('room:control-mode', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.setControlMode(ctx.room, payload?.mode, ctx.clientId);
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('room:loop-mode', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.setLoopMode(ctx.room, payload?.mode, ctx.clientId);
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('room:transfer-host', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const res = rooms.transferHost(ctx.room, payload?.targetClientId, ctx.clientId);
+    if (res.error) return ack?.({ error: res.error });
+    broadcastRoom(ctx.room);
+    ack?.({ ok: true });
+  });
+
+  socket.on('chat:send', (payload, ack) => {
+    const ctx = requireContext();
+    if (!ctx) return ack?.({ error: 'Not in a room' });
+    const msg = rooms.addChatMessage(ctx.room, ctx.clientId, payload?.text);
+    if (!msg) return ack?.({ error: 'Empty message' });
+    io.to(ctx.room.code).emit('chat:message', msg);
+    ack?.({ ok: true });
+  });
+
+  socket.on('chat:react', (payload) => {
+    const ctx = requireContext();
+    if (!ctx) return;
+    const allowed = ['🔥', '❤️', '🙌', '😭', '⚡', '🎵'];
+    const emoji = allowed.includes(payload?.emoji) ? payload.emoji : null;
+    if (!emoji) return;
+    const member = ctx.room.members.get(ctx.clientId);
+    io.to(ctx.room.code).emit('chat:reaction', {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      emoji,
+      sender: member?.name || 'Someone',
+    });
+  });
+
+  socket.on('disconnect', () => {
+    const room = rooms.leaveBySocket(socket.id, { immediate: false });
+    if (room) broadcastRoom(room);
+  });
+});
+
+// Lightweight heartbeat every 5s so devices recover seamlessly from mobile network jitter
+const syncInterval = setInterval(() => {
+  const now = Date.now();
+  for (const room of rooms.getActivePlayingRooms()) {
+    io.to(room.code).emit('player:tick', {
+      seq: room.seq,
+      serverTime: now,
+      trackUid: room.currentTrack?.uid || null,
+      playback: {
+        ...room.playback,
+        livePosition: rooms.getLivePosition(room, now),
+      },
+    });
+  }
+}, 5000);
+
+const cleanupInterval = setInterval(() => {
+  rooms.cleanupEmptyRooms();
+}, 60_000);
+
+export function startServer(port = PORT, host = HOST) {
+  return new Promise((resolve) => {
+    server.listen(port, host, () => {
+      const actualPort = server.address()?.port || port;
+      const lanUrls = getLocalNetworkUrls(actualPort);
+      console.log(`\n  Groic Sync running on:`);
+      console.log(`  - Local:   http://localhost:${actualPort}`);
+      for (const u of lanUrls) {
+        console.log(`  - Network: ${u}  (open on your phone!)`);
+      }
+      console.log('');
+      resolve({ server, port: actualPort });
+    });
+  });
+}
+
+export function stopServer() {
+  clearInterval(syncInterval);
+  clearInterval(cleanupInterval);
+  io.close();
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  startServer();
+}

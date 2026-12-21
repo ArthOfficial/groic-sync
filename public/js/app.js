@@ -1,0 +1,1139 @@
+import { SyncPlayer } from './sync-player.js';
+
+const STORAGE_CLIENT_ID = 'groic_client_id';
+const STORAGE_USER_NAME = 'groic_user_name';
+const STORAGE_RECENT_ROOMS = 'groic_recent_rooms';
+
+function getOrCreateClientId() {
+  let id = localStorage.getItem(STORAGE_CLIENT_ID);
+  if (!id) {
+    id =
+      (crypto.randomUUID && crypto.randomUUID().replace(/-/g, '').slice(0, 16)) ||
+      `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(STORAGE_CLIENT_ID, id);
+  }
+  return id;
+}
+
+function getDefaultName() {
+  const saved = localStorage.getItem(STORAGE_USER_NAME);
+  if (saved) return saved;
+  const tag = Math.floor(100 + Math.random() * 900);
+  return `Listener ${tag}`;
+}
+
+function extractRoomCode(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return '';
+  try {
+    const url = new URL(raw);
+    const param = url.searchParams.get('room');
+    if (param) return param.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const match = url.pathname.match(/\/(?:r|room)\/([A-Za-z0-9]+)/i);
+    if (match) return match[1].toUpperCase();
+  } catch {
+    // Plain room code
+  }
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+}
+
+function formatTime(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = String(s % 60).padStart(2, '0');
+  if (hrs > 0) return `${hrs}:${String(mins).padStart(2, '0')}:${secs}`;
+  return `${mins}:${secs}`;
+}
+
+function formatClock(ts) {
+  const d = new Date(ts);
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// ==================== APP STATE ====================
+
+const clientId = getOrCreateClientId();
+let roomState = null;
+let activeTab = 'search';
+let unreadChat = 0;
+let selectedControlChoice = 'host';
+let isSeekingLocally = false;
+let isCompactMode = false;
+let searchResults = [];
+let searchDebounce = null;
+let inviteCodeFromUrl = null;
+let currentRttMs = 0;
+
+// ==================== DOM REFS ====================
+
+const $ = (id) => document.getElementById(id);
+
+const els = {
+  lobbyView: $('lobby-view'),
+  roomView: $('room-view'),
+  nativeAppBadge: $('native-app-badge'),
+  invitePreview: $('invite-preview'),
+  inviteRoomName: $('invite-room-name'),
+  inviteRoomMeta: $('invite-room-meta'),
+  inviteQuickJoin: $('invite-quick-join'),
+  userNameInput: $('user-name-input'),
+  roomNameInput: $('room-name-input'),
+  createRoomForm: $('create-room-form'),
+  createRoomBtn: $('create-room-btn'),
+  joinRoomForm: $('join-room-form'),
+  joinCodeInput: $('join-code-input'),
+  joinRoomBtn: $('join-room-btn'),
+  recentRoomsWrap: $('recent-rooms-wrap'),
+  recentRoomsList: $('recent-rooms-list'),
+  apkDownloadBar: $('apk-download-bar'),
+  apkDownloadLink: $('apk-download-link'),
+  lanTip: $('lan-tip'),
+
+  leaveRoomBtn: $('leave-room-btn'),
+  roomTitle: $('room-title'),
+  roomCodeBtn: $('room-code-btn'),
+  roomCodeText: $('room-code-text'),
+  syncStatusBtn: $('sync-status-btn'),
+  syncDot: $('sync-dot'),
+  syncLabel: $('sync-label'),
+  controlModeBtn: $('control-mode-btn'),
+  controlModeLabel: $('control-mode-label'),
+  shareRoomBtn: $('share-room-btn'),
+
+  playerStage: $('player-stage'),
+  emptyStage: $('empty-stage'),
+  emptySearchCta: $('empty-search-cta'),
+  audioUnlockOverlay: $('audio-unlock-overlay'),
+  audioUnlockBtn: $('audio-unlock-btn'),
+  reactionLayer: $('reaction-layer'),
+
+  trackThumb: $('track-thumb'),
+  trackTitle: $('track-title'),
+  trackMeta: $('track-meta'),
+  compactModeBtn: $('compact-mode-btn'),
+  wakeLockBtn: $('wake-lock-btn'),
+  timeCurrent: $('time-current'),
+  timeDuration: $('time-duration'),
+  seekSlider: $('seek-slider'),
+  loopBtn: $('loop-btn'),
+  loopBadge: $('loop-badge'),
+  prevBtn: $('prev-btn'),
+  playPauseBtn: $('play-pause-btn'),
+  playIcon: $('play-icon'),
+  pauseIcon: $('pause-icon'),
+  nextBtn: $('next-btn'),
+  muteBtn: $('mute-btn'),
+  volOnIcon: $('vol-on-icon'),
+  volOffIcon: $('vol-off-icon'),
+  volumeSlider: $('volume-slider'),
+
+  queueBadge: $('queue-badge'),
+  chatBadge: $('chat-badge'),
+  peopleBadge: $('people-badge'),
+
+  searchForm: $('search-form'),
+  searchInput: $('search-input'),
+  searchStatus: $('search-status'),
+  searchResults: $('search-results'),
+
+  suggestionsSection: $('suggestions-section'),
+  suggestionsCount: $('suggestions-count'),
+  suggestionsList: $('suggestions-list'),
+  clearQueueBtn: $('clear-queue-btn'),
+  queueList: $('queue-list'),
+
+  chatMessages: $('chat-messages'),
+  chatForm: $('chat-form'),
+  chatInput: $('chat-input'),
+
+  peopleSummary: $('people-summary'),
+  membersList: $('members-list'),
+  copyLinkInlineBtn: $('copy-link-inline-btn'),
+
+  toastContainer: $('toast-container'),
+};
+
+function showToast(message) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = message;
+  els.toastContainer.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transition = 'opacity 180ms ease-out';
+    setTimeout(() => el.remove(), 200);
+  }, 2400);
+}
+
+function getUserName() {
+  const val = els.userNameInput.value.trim() || getDefaultName();
+  localStorage.setItem(STORAGE_USER_NAME, val);
+  return val;
+}
+
+function isHost() {
+  return Boolean(roomState && roomState.hostId === clientId);
+}
+
+function canControl() {
+  if (!roomState) return false;
+  return roomState.controlMode === 'everyone' || roomState.hostId === clientId;
+}
+
+function saveRecentRoom(code, name) {
+  try {
+    const existing = JSON.parse(localStorage.getItem(STORAGE_RECENT_ROOMS) || '[]');
+    const filtered = existing.filter((r) => r.code !== code);
+    filtered.unshift({ code, name });
+    localStorage.setItem(STORAGE_RECENT_ROOMS, JSON.stringify(filtered.slice(0, 5)));
+    renderRecentRooms();
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function renderRecentRooms() {
+  try {
+    const list = JSON.parse(localStorage.getItem(STORAGE_RECENT_ROOMS) || '[]');
+    if (!list.length) {
+      els.recentRoomsWrap.classList.add('hidden');
+      return;
+    }
+    els.recentRoomsWrap.classList.remove('hidden');
+    els.recentRoomsList.innerHTML = list
+      .map(
+        (r) =>
+          `<button type="button" class="chip" data-recent-code="${escapeHtml(r.code)}">${escapeHtml(
+            r.code
+          )} · ${escapeHtml(r.name)}</button>`
+      )
+      .join('');
+  } catch {
+    els.recentRoomsWrap.classList.add('hidden');
+  }
+}
+
+// ==================== SOCKET & SYNC PLAYER ====================
+
+const socket = io({
+  transports: ['websocket', 'polling'],
+  reconnection: true,
+  reconnectionAttempts: Infinity,
+  reconnectionDelay: 800,
+  reconnectionDelayMax: 4000,
+});
+
+const syncPlayer = new SyncPlayer({
+  elementId: 'yt-player-host',
+  onUserPlay: (pos) => {
+    socket.emit('player:play', { position: pos });
+  },
+  onUserPause: (pos) => {
+    socket.emit('player:pause', { position: pos });
+  },
+  onUserSeek: (pos) => {
+    socket.emit('player:seek', { position: pos });
+  },
+  onEnded: (trackUid) => {
+    socket.emit('player:ended', { trackUid });
+  },
+  onMediaAction: (action, value) => {
+    if (!roomState || !roomState.currentTrack) return;
+    if (!canControl()) {
+      if (action === 'play') syncPlayer.unlockAndSync();
+      return;
+    }
+    if (action === 'play') {
+      socket.emit('player:play', { position: syncPlayer.getCurrentTime() });
+    } else if (action === 'pause') {
+      socket.emit('player:pause', { position: syncPlayer.getCurrentTime() });
+    } else if (action === 'toggle') {
+      const nextEvent = roomState.playback.isPlaying ? 'player:pause' : 'player:play';
+      socket.emit(nextEvent, { position: syncPlayer.getCurrentTime() });
+    } else if (action === 'next') {
+      socket.emit('player:next', {});
+    } else if (action === 'prev') {
+      socket.emit('player:prev', {});
+    } else if (action === 'seek' && typeof value === 'number') {
+      socket.emit('player:seek', { position: value });
+    }
+  },
+  onSyncStatus: (state, label) => {
+    els.syncDot.className = 'status-dot';
+    if (state === 'syncing') els.syncDot.classList.add('syncing');
+    if (state === 'error' || state === 'offline') els.syncDot.classList.add('offline');
+    els.syncLabel.textContent = label || 'Synced';
+  },
+  onUnlockNeeded: (needed) => {
+    els.audioUnlockOverlay.classList.toggle('hidden', !needed);
+  },
+});
+
+async function calibrateClock() {
+  if (!socket.connected) return;
+  let bestRtt = Infinity;
+  let bestOffset = 0;
+
+  for (let i = 0; i < 3; i++) {
+    const t0 = Date.now();
+    const res = await new Promise((resolve) => {
+      socket.timeout(3000).emit('clock:ping', t0, (err, data) => {
+        resolve(err ? null : data);
+      });
+    });
+    if (!res) continue;
+    const t1 = Date.now();
+    const rtt = Math.max(0, t1 - t0);
+    const offset = res.serverTime - (t0 + rtt / 2);
+    if (rtt < bestRtt) {
+      bestRtt = rtt;
+      bestOffset = offset;
+    }
+  }
+
+  if (Number.isFinite(bestRtt)) {
+    currentRttMs = Math.round(bestRtt);
+    syncPlayer.setServerOffset(bestOffset);
+    if (roomState) {
+      socket.emit('member:rtt', currentRttMs);
+    }
+  }
+}
+
+setInterval(() => {
+  if (socket.connected) calibrateClock();
+}, 25_000);
+
+socket.on('connect', async () => {
+  els.syncDot.className = 'status-dot';
+  els.syncLabel.textContent = 'Synced';
+  await calibrateClock();
+
+  // Auto-rejoin room after mobile network hiccup or sleep
+  if (roomState?.code) {
+    socket.emit(
+      'room:join',
+      { code: roomState.code, clientId, userName: getUserName() },
+      (res) => {
+        if (res?.ok && res.state) {
+          applyFullRoomState(res.state, { forceSeek: true });
+        }
+      }
+    );
+  }
+});
+
+socket.on('disconnect', () => {
+  els.syncDot.className = 'status-dot offline';
+  els.syncLabel.textContent = 'Reconnecting';
+});
+
+socket.on('room:state', (state) => {
+  applyFullRoomState(state);
+});
+
+socket.on('player:tick', (tick) => {
+  if (!roomState) return;
+  if (tick.seq > roomState.seq) {
+    socket.emit('room:sync', (res) => {
+      if (res?.ok && res.state) applyFullRoomState(res.state);
+    });
+    return;
+  }
+  roomState.playback = tick.playback;
+  syncPlayer.applySyncTick(tick.playback, tick.trackUid);
+});
+
+socket.on('chat:message', (msg) => {
+  if (!roomState) return;
+  roomState.messages.push(msg);
+  if (roomState.messages.length > 80) roomState.messages.shift();
+  appendChatMessage(msg);
+  if (activeTab !== 'chat' && msg.type === 'chat') {
+    unreadChat++;
+    updateBadges();
+  }
+});
+
+socket.on('chat:reaction', (payload) => {
+  spawnFloatingReaction(payload.emoji);
+});
+
+// ==================== ROOM LIFECYCLE ====================
+
+function enterRoomView(state) {
+  els.lobbyView.classList.add('hidden');
+  els.roomView.classList.remove('hidden');
+
+  const url = new URL(window.location.href);
+  url.pathname = '/';
+  url.searchParams.set('room', state.code);
+  window.history.replaceState({}, '', url.toString());
+
+  saveRecentRoom(state.code, state.name);
+  syncPlayer.init().then(() => {
+    applyFullRoomState(state, { forceSeek: true });
+  });
+  applyFullRoomState(state, { forceSeek: true });
+}
+
+function exitRoomView() {
+  roomState = null;
+  unreadChat = 0;
+  syncPlayer.applyRoomState(null, null, false);
+  els.roomView.classList.add('hidden');
+  els.lobbyView.classList.remove('hidden');
+
+  const url = new URL(window.location.href);
+  url.pathname = '/';
+  url.searchParams.delete('room');
+  window.history.replaceState({}, '', url.toString());
+}
+
+function applyFullRoomState(state, { forceSeek = false } = {}) {
+  const prevTrackId = roomState?.currentTrack?.id || null;
+  const prevMsgCount = roomState?.messages?.length || 0;
+  roomState = state;
+
+  els.roomTitle.textContent = state.name;
+  els.roomCodeText.textContent = state.code;
+
+  // Control mode pill
+  const everyoneAllowed = state.controlMode === 'everyone';
+  els.controlModeLabel.textContent = everyoneAllowed ? 'Everyone' : 'Host only';
+  els.controlModeBtn.classList.toggle('is-open', everyoneAllowed);
+  els.controlModeBtn.title = isHost()
+    ? 'Tap to switch who can control playback'
+    : everyoneAllowed
+    ? 'Everyone in this room can control playback'
+    : 'Only the host can control playback (you can still suggest songs)';
+
+  // Player & transport
+  const hasTrack = Boolean(state.currentTrack);
+  els.emptyStage.classList.toggle('hidden', hasTrack);
+  els.trackTitle.textContent = hasTrack ? state.currentTrack.title : 'No track loaded';
+  els.trackMeta.textContent = hasTrack
+    ? `${state.currentTrack.channel} · added by ${state.currentTrack.addedBy}`
+    : 'Pick a song from Search to begin';
+
+  if (hasTrack && state.currentTrack.thumbnail) {
+    els.trackThumb.src = state.currentTrack.thumbnail;
+    els.trackThumb.classList.remove('hidden');
+  } else {
+    els.trackThumb.classList.add('hidden');
+  }
+
+  // Play / Pause icon
+  const playing = Boolean(hasTrack && state.playback.isPlaying);
+  els.playIcon.classList.toggle('hidden', playing);
+  els.pauseIcon.classList.toggle('hidden', !playing);
+
+  // Permission-gated buttons
+  const allowed = canControl();
+  els.playPauseBtn.disabled = !hasTrack || !allowed;
+  els.prevBtn.disabled = !hasTrack || !allowed;
+  els.nextBtn.disabled = !hasTrack || !allowed;
+  els.seekSlider.disabled = !hasTrack || !allowed;
+  els.loopBtn.disabled = !allowed;
+
+  // Loop mode
+  els.loopBtn.classList.toggle('is-active', state.loopMode !== 'off');
+  els.loopBadge.classList.toggle('hidden', state.loopMode !== 'track');
+  els.loopBtn.title =
+    state.loopMode === 'track'
+      ? 'Repeat: Current track'
+      : state.loopMode === 'queue'
+      ? 'Repeat: Queue'
+      : 'Repeat: Off';
+
+  // Sync YouTube player
+  syncPlayer.applyRoomState(state.currentTrack, state.playback, allowed, {
+    forceSeek: forceSeek || prevTrackId !== (state.currentTrack?.id || null),
+  });
+
+  renderQueue();
+  renderMembers();
+  if (prevMsgCount !== state.messages.length) {
+    renderAllChatMessages();
+  }
+  renderSearchResults(); // updates Play/Queue vs Suggest buttons if permissions flipped
+  updateBadges();
+}
+
+function updateBadges() {
+  if (!roomState) return;
+  const qCount = roomState.queue.length + (isHost() ? roomState.suggestions.length : 0);
+  els.queueBadge.textContent = String(qCount);
+  els.queueBadge.classList.toggle('hidden', qCount === 0);
+
+  els.chatBadge.textContent = String(unreadChat);
+  els.chatBadge.classList.toggle('hidden', unreadChat === 0);
+
+  els.peopleBadge.textContent = String(roomState.members.length);
+}
+
+// ==================== RENDERERS ====================
+
+function renderSearchResults() {
+  if (!searchResults.length) return;
+  const allowed = canControl();
+  els.searchResults.innerHTML = searchResults
+    .map((item, idx) => {
+      const actions = allowed
+        ? `<button type="button" class="btn btn-primary btn-xs" data-action="play-now" data-idx="${idx}">Play</button>
+           <button type="button" class="btn btn-secondary btn-xs" data-action="enqueue" data-idx="${idx}">+ Queue</button>`
+        : `<button type="button" class="btn btn-secondary btn-xs" data-action="enqueue" data-idx="${idx}">Suggest</button>`;
+
+      return `
+        <div class="track-row">
+          <div class="thumb-wrap">
+            <img src="${escapeHtml(item.thumbnail)}" alt="" loading="lazy" />
+            ${item.durationText ? `<span class="duration-tag">${escapeHtml(item.durationText)}</span>` : ''}
+          </div>
+          <div class="row-info">
+            <div class="row-title">${escapeHtml(item.title)}</div>
+            <div class="row-sub">${escapeHtml(item.channel)}</div>
+          </div>
+          <div class="row-actions">${actions}</div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function renderQueue() {
+  if (!roomState) return;
+  const allowed = canControl();
+
+  // Suggestions inbox (visible to everyone if non-empty, actionable by host/controllers)
+  const suggestions = roomState.suggestions || [];
+  els.suggestionsSection.classList.toggle('hidden', suggestions.length === 0);
+  els.suggestionsCount.textContent = `${suggestions.length} pending`;
+  els.suggestionsList.innerHTML = suggestions
+    .map((item) => {
+      const controls = allowed
+        ? `<button type="button" class="btn btn-primary btn-xs" data-sug-approve="${escapeHtml(item.uid)}">+ Queue</button>
+           <button type="button" class="btn btn-secondary btn-xs" data-sug-dismiss="${escapeHtml(item.uid)}" aria-label="Dismiss">✕</button>`
+        : `<span class="pill">Waiting for host</span>`;
+      return `
+        <div class="track-row">
+          <div class="row-info">
+            <div class="row-title">${escapeHtml(item.title)}</div>
+            <div class="row-sub">Suggested by ${escapeHtml(item.addedBy)}</div>
+          </div>
+          <div class="row-actions">${controls}</div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const queue = roomState.queue || [];
+  els.clearQueueBtn.classList.toggle('hidden', !allowed || queue.length === 0);
+
+  if (!queue.length) {
+    els.queueList.innerHTML =
+      '<div class="empty-list">Queue is empty. Search YouTube to add songs up next.</div>';
+    return;
+  }
+
+  els.queueList.innerHTML = queue
+    .map((item, idx) => {
+      const controls = allowed
+        ? `<button type="button" class="btn btn-secondary btn-xs" data-q-play="${escapeHtml(item.uid)}" title="Play now">▶</button>
+           <button type="button" class="btn btn-secondary btn-xs" data-q-up="${escapeHtml(item.uid)}" ${
+             idx === 0 ? 'disabled' : ''
+           } title="Move up">↑</button>
+           <button type="button" class="btn btn-secondary btn-xs" data-q-remove="${escapeHtml(item.uid)}" title="Remove">✕</button>`
+        : '';
+      return `
+        <div class="track-row">
+          <div class="thumb-wrap">
+            <img src="${escapeHtml(item.thumbnail)}" alt="" loading="lazy" />
+            ${item.durationText ? `<span class="duration-tag">${escapeHtml(item.durationText)}</span>` : ''}
+          </div>
+          <div class="row-info">
+            <div class="row-title">${escapeHtml(item.title)}</div>
+            <div class="row-sub">${escapeHtml(item.channel)} · ${escapeHtml(item.addedBy)}</div>
+          </div>
+          <div class="row-actions">${controls}</div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function renderMembers() {
+  if (!roomState) return;
+  const members = roomState.members || [];
+  els.peopleSummary.textContent = `${members.length} ${members.length === 1 ? 'listener' : 'listeners'} online`;
+
+  els.membersList.innerHTML = members
+    .map((m) => {
+      const isMe = m.clientId === clientId;
+      const initial = (m.name || '?').slice(0, 1).toUpperCase();
+      const transferBtn =
+        isHost() && !m.isHost
+          ? `<button type="button" class="btn btn-secondary btn-xs" data-transfer-host="${escapeHtml(
+              m.clientId
+            )}">Make Host</button>`
+          : '';
+      const pingText = m.rttMs > 0 ? `${m.rttMs} ms sync` : 'Connected';
+      return `
+        <div class="member-row">
+          <div class="member-left">
+            <div class="member-avatar" style="background:${escapeHtml(m.color)}">${escapeHtml(initial)}</div>
+            <div>
+              <div class="member-name">
+                <span>${escapeHtml(m.name)}${isMe ? ' (You)' : ''}</span>
+                ${m.isHost ? '<span class="pill pill-accent">Host</span>' : ''}
+              </div>
+              <div class="member-meta">${escapeHtml(pingText)}</div>
+            </div>
+          </div>
+          ${transferBtn}
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function buildChatNode(msg) {
+  const div = document.createElement('div');
+  if (msg.type === 'system') {
+    div.className = 'chat-system';
+    div.textContent = msg.text;
+    return div;
+  }
+  div.className = 'chat-msg';
+  div.innerHTML = `
+    <div class="chat-msg-head">
+      <span class="chat-sender" style="color:${escapeHtml(msg.color || '#ff5a36')}">${escapeHtml(msg.sender)}</span>
+      <span class="chat-time">${escapeHtml(formatClock(msg.at))}</span>
+    </div>
+    <div>${escapeHtml(msg.text)}</div>
+  `;
+  return div;
+}
+
+function renderAllChatMessages() {
+  if (!roomState) return;
+  els.chatMessages.innerHTML = '';
+  for (const msg of roomState.messages) {
+    els.chatMessages.appendChild(buildChatNode(msg));
+  }
+  els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
+}
+
+function appendChatMessage(msg) {
+  els.chatMessages.appendChild(buildChatNode(msg));
+  els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
+}
+
+function spawnFloatingReaction(emoji) {
+  const el = document.createElement('span');
+  el.className = 'floating-reaction';
+  el.textContent = emoji;
+  el.style.left = `${14 + Math.random() * 72}%`;
+  els.reactionLayer.appendChild(el);
+  setTimeout(() => el.remove(), 1900);
+}
+
+// ==================== SEARCH ====================
+
+async function runYouTubeSearch(rawQuery) {
+  const query = String(rawQuery || '').trim();
+  if (!query) return;
+
+  els.searchStatus.classList.remove('hidden');
+  els.searchStatus.textContent = `Searching YouTube for "${query}"...`;
+
+  try {
+    const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Search failed');
+    }
+    searchResults = data.items || [];
+    if (!searchResults.length) {
+      els.searchStatus.textContent = `No results found for "${query}".`;
+      els.searchResults.innerHTML =
+        '<div class="empty-list">Try another song name or paste a direct YouTube link.</div>';
+      return;
+    }
+    els.searchStatus.classList.add('hidden');
+    renderSearchResults();
+  } catch (err) {
+    els.searchStatus.textContent = err.message || 'Search failed. Try again.';
+  }
+}
+
+// ==================== PROGRESS BAR LOOP ====================
+
+setInterval(() => {
+  if (!roomState || !roomState.currentTrack || isSeekingLocally) return;
+  const duration = syncPlayer.getDuration();
+  const current = syncPlayer.getCurrentTime();
+
+  els.timeCurrent.textContent = formatTime(current);
+  els.timeDuration.textContent = duration > 0 ? formatTime(duration) : roomState.currentTrack.durationText || '0:00';
+  if (duration > 0) {
+    els.seekSlider.max = String(Math.floor(duration));
+    els.seekSlider.value = String(Math.min(duration, current));
+  }
+}, 250);
+
+// ==================== SHARE INVITE ====================
+
+async function shareInviteLink() {
+  if (!roomState) return;
+  const inviteUrl = `${window.location.origin}/?room=${roomState.code}`;
+  const shareText = `Join "${roomState.name}" on Groic (Code: ${roomState.code})`;
+
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: `Groic · ${roomState.name}`, text: shareText, url: inviteUrl });
+      return;
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+    }
+  }
+
+  try {
+    await navigator.clipboard.writeText(inviteUrl);
+    showToast(`Invite link copied (${roomState.code})`);
+  } catch {
+    prompt('Copy this room invite link:', inviteUrl);
+  }
+}
+
+// ==================== EVENT LISTENERS ====================
+
+function switchTab(tabName) {
+  activeTab = tabName;
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    const active = btn.dataset.tab === tabName;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    panel.classList.toggle('hidden', panel.id !== `tab-${tabName}`);
+  });
+  if (tabName === 'chat') {
+    unreadChat = 0;
+    updateBadges();
+    els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
+  }
+}
+
+document.querySelectorAll('.seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    selectedControlChoice = btn.dataset.controlChoice || 'host';
+    document.querySelectorAll('.seg-btn').forEach((b) => {
+      const active = b === btn;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+  });
+});
+
+els.createRoomForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  els.createRoomBtn.disabled = true;
+  socket.emit(
+    'room:create',
+    {
+      clientId,
+      userName: getUserName(),
+      roomName: els.roomNameInput.value.trim(),
+      controlMode: selectedControlChoice,
+    },
+    (res) => {
+      els.createRoomBtn.disabled = false;
+      if (res?.error) return showToast(res.error);
+      if (res?.state) enterRoomView(res.state);
+    }
+  );
+});
+
+function joinByCode(rawCode) {
+  const code = extractRoomCode(rawCode);
+  if (!code) {
+    showToast('Enter a valid room code or invite link');
+    return;
+  }
+  els.joinRoomBtn.disabled = true;
+  socket.emit(
+    'room:join',
+    {
+      code,
+      clientId,
+      userName: getUserName(),
+    },
+    (res) => {
+      els.joinRoomBtn.disabled = false;
+      if (res?.error) return showToast(res.error);
+      if (res?.state) enterRoomView(res.state);
+    }
+  );
+}
+
+els.joinRoomForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  joinByCode(els.joinCodeInput.value);
+});
+
+els.inviteQuickJoin.addEventListener('click', () => {
+  if (inviteCodeFromUrl) joinByCode(inviteCodeFromUrl);
+});
+
+els.recentRoomsList.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-recent-code]');
+  if (!btn) return;
+  joinByCode(btn.dataset.recentCode);
+});
+
+els.leaveRoomBtn.addEventListener('click', () => {
+  socket.emit('room:leave', {}, () => {
+    exitRoomView();
+  });
+});
+
+els.roomCodeBtn.addEventListener('click', shareInviteLink);
+els.shareRoomBtn.addEventListener('click', shareInviteLink);
+els.copyLinkInlineBtn.addEventListener('click', shareInviteLink);
+
+els.syncStatusBtn.addEventListener('click', () => {
+  els.syncDot.className = 'status-dot syncing';
+  els.syncLabel.textContent = 'Syncing';
+  calibrateClock().then(() => {
+    socket.emit('room:sync', (res) => {
+      if (res?.ok && res.state) {
+        applyFullRoomState(res.state, { forceSeek: true });
+        showToast('Resynced with room');
+      }
+    });
+  });
+});
+
+els.controlModeBtn.addEventListener('click', () => {
+  if (!roomState) return;
+  if (!isHost()) {
+    showToast(
+      roomState.controlMode === 'everyone'
+        ? 'Everyone can control playback in this room'
+        : 'Host-only mode: you can suggest tracks from Search'
+    );
+    return;
+  }
+  const nextMode = roomState.controlMode === 'everyone' ? 'host' : 'everyone';
+  socket.emit('room:control-mode', { mode: nextMode }, (res) => {
+    if (res?.error) showToast(res.error);
+  });
+});
+
+els.emptySearchCta.addEventListener('click', () => {
+  switchTab('search');
+  els.searchInput.focus();
+});
+
+els.audioUnlockBtn.addEventListener('click', () => {
+  syncPlayer.unlockAndSync();
+});
+
+els.compactModeBtn.addEventListener('click', () => {
+  isCompactMode = !isCompactMode;
+  els.playerStage.classList.toggle('is-compact', isCompactMode);
+  els.compactModeBtn.classList.toggle('is-active', isCompactMode);
+});
+
+els.wakeLockBtn.addEventListener('click', async () => {
+  const res = await syncPlayer.toggleWakeLock();
+  if (!res.supported) {
+    showToast('Screen Wake Lock is not supported in this browser');
+    return;
+  }
+  els.wakeLockBtn.classList.toggle('is-active', res.active);
+  showToast(res.active ? 'Screen will stay awake' : 'Screen sleep restored');
+});
+
+els.playPauseBtn.addEventListener('click', () => {
+  if (!roomState?.currentTrack || !canControl()) return;
+  const pos = syncPlayer.getCurrentTime();
+  const ev = roomState.playback.isPlaying ? 'player:pause' : 'player:play';
+  socket.emit(ev, { position: pos }, (res) => {
+    if (res?.error) showToast(res.error);
+  });
+});
+
+els.prevBtn.addEventListener('click', () => {
+  if (!canControl()) return;
+  socket.emit('player:prev', {}, (res) => {
+    if (res?.error) showToast(res.error);
+  });
+});
+
+els.nextBtn.addEventListener('click', () => {
+  if (!canControl()) return;
+  socket.emit('player:next', {}, (res) => {
+    if (res?.error) showToast(res.error);
+  });
+});
+
+els.loopBtn.addEventListener('click', () => {
+  if (!roomState || !canControl()) return;
+  const order = ['off', 'track', 'queue'];
+  const next = order[(order.indexOf(roomState.loopMode) + 1) % order.length];
+  socket.emit('room:loop-mode', { mode: next }, (res) => {
+    if (res?.error) showToast(res.error);
+    else {
+      showToast(
+        next === 'track' ? 'Repeating current track' : next === 'queue' ? 'Repeating queue' : 'Repeat off'
+      );
+    }
+  });
+});
+
+els.seekSlider.addEventListener('input', () => {
+  isSeekingLocally = true;
+  els.timeCurrent.textContent = formatTime(els.seekSlider.value);
+});
+
+els.seekSlider.addEventListener('change', () => {
+  isSeekingLocally = false;
+  if (!canControl()) return;
+  const target = Number(els.seekSlider.value) || 0;
+  socket.emit('player:seek', { position: target }, (res) => {
+    if (res?.error) showToast(res.error);
+  });
+});
+
+els.muteBtn.addEventListener('click', () => {
+  const muted = syncPlayer.toggleMute();
+  els.volOnIcon.classList.toggle('hidden', muted);
+  els.volOffIcon.classList.toggle('hidden', !muted);
+});
+
+els.volumeSlider.addEventListener('input', () => {
+  const val = Number(els.volumeSlider.value);
+  syncPlayer.setVolume(val);
+  const muted = val === 0;
+  els.volOnIcon.classList.toggle('hidden', muted);
+  els.volOffIcon.classList.toggle('hidden', !muted);
+});
+
+// Tabs
+document.querySelectorAll('.tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+
+// Search
+els.searchForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  clearTimeout(searchDebounce);
+  runYouTubeSearch(els.searchInput.value);
+});
+
+els.searchInput.addEventListener('input', () => {
+  const val = els.searchInput.value.trim();
+  clearTimeout(searchDebounce);
+  if (val.length >= 3 && (val.includes('youtu') || val.length >= 4)) {
+    searchDebounce = setTimeout(() => runYouTubeSearch(val), 450);
+  }
+});
+
+document.querySelectorAll('.quick-chips .chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    const q = chip.dataset.query || '';
+    els.searchInput.value = q;
+    runYouTubeSearch(q);
+  });
+});
+
+els.searchResults.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  const track = searchResults[Number(btn.dataset.idx)];
+  if (!track) return;
+
+  if (btn.dataset.action === 'play-now') {
+    socket.emit('queue:play-now', { track }, (res) => {
+      if (res?.error) showToast(res.error);
+      else showToast(`Playing "${track.title}"`);
+    });
+  } else if (btn.dataset.action === 'enqueue') {
+    socket.emit('queue:add', { track }, (res) => {
+      if (res?.error) showToast(res.error);
+      else if (res.mode === 'suggested') showToast('Sent suggestion to host');
+      else if (res.mode === 'playing') showToast(`Playing "${track.title}"`);
+      else showToast('Added to queue');
+    });
+  }
+});
+
+// Queue & Suggestions actions
+els.suggestionsList.addEventListener('click', (e) => {
+  const approve = e.target.closest('[data-sug-approve]');
+  if (approve) {
+    socket.emit('suggestion:approve', { uid: approve.dataset.sugApprove }, (res) => {
+      if (res?.error) showToast(res.error);
+    });
+    return;
+  }
+  const dismiss = e.target.closest('[data-sug-dismiss]');
+  if (dismiss) {
+    socket.emit('suggestion:dismiss', { uid: dismiss.dataset.sugDismiss }, (res) => {
+      if (res?.error) showToast(res.error);
+    });
+  }
+});
+
+els.queueList.addEventListener('click', (e) => {
+  const playBtn = e.target.closest('[data-q-play]');
+  if (playBtn) {
+    socket.emit('queue:play-item', { uid: playBtn.dataset.qPlay });
+    return;
+  }
+  const upBtn = e.target.closest('[data-q-up]');
+  if (upBtn) {
+    socket.emit('queue:move', { uid: upBtn.dataset.qUp, direction: 'up' });
+    return;
+  }
+  const remBtn = e.target.closest('[data-q-remove]');
+  if (remBtn) {
+    socket.emit('queue:remove', { uid: remBtn.dataset.qRemove });
+  }
+});
+
+els.clearQueueBtn.addEventListener('click', () => {
+  socket.emit('queue:clear', {}, (res) => {
+    if (res?.error) showToast(res.error);
+  });
+});
+
+// Chat & Reactions
+els.chatForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = els.chatInput.value.trim();
+  if (!text) return;
+  els.chatInput.value = '';
+  socket.emit('chat:send', { text }, (res) => {
+    if (res?.error) showToast(res.error);
+  });
+});
+
+document.querySelectorAll('.react-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    socket.emit('chat:react', { emoji: btn.dataset.emoji });
+  });
+});
+
+// People actions
+els.membersList.addEventListener('click', (e) => {
+  const transferBtn = e.target.closest('[data-transfer-host]');
+  if (!transferBtn) return;
+  socket.emit('room:transfer-host', { targetClientId: transferBtn.dataset.transferHost }, (res) => {
+    if (res?.error) showToast(res.error);
+  });
+});
+
+// Visibility recovery: snap right back to exact live timestamp when returning to tab/app
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && roomState) {
+    syncPlayer.reacquireWakeLockIfNeeded();
+    socket.emit('room:sync', (res) => {
+      if (res?.ok && res.state) {
+        applyFullRoomState(res.state, { forceSeek: true });
+      }
+    });
+  }
+});
+
+// ==================== BOOTSTRAP ====================
+
+async function bootstrap() {
+  els.userNameInput.value = getDefaultName();
+  renderRecentRooms();
+
+  if (window.GroicAndroid) {
+    els.nativeAppBadge.classList.remove('hidden');
+    els.nativeAppBadge.style.cursor = 'pointer';
+    els.nativeAppBadge.title = 'Tap to change Groic server URL';
+    els.nativeAppBadge.addEventListener('click', () => {
+      window.GroicAndroid?.openServerSettings?.();
+    });
+  }
+
+  // Register PWA Service Worker
+  if ('serviceWorker' in navigator && !window.GroicAndroid) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+
+  // Detect room code from URL (?room=CODE or /r/CODE)
+  const url = new URL(window.location.href);
+  const pathMatch = url.pathname.match(/^\/(?:r|room)\/([A-Za-z0-9]+)/i);
+  const detectedCode = extractRoomCode(url.searchParams.get('room') || pathMatch?.[1] || '');
+
+  if (detectedCode) {
+    inviteCodeFromUrl = detectedCode;
+    els.joinCodeInput.value = detectedCode;
+    try {
+      const res = await fetch(`/api/room/${encodeURIComponent(detectedCode)}`);
+      if (res.ok) {
+        const preview = await res.json();
+        els.invitePreview.classList.remove('hidden');
+        els.inviteRoomName.textContent = `${preview.name} (${preview.code})`;
+        const nowText = preview.currentTrack ? `Playing: ${preview.currentTrack.title}` : 'Ready to play';
+        els.inviteRoomMeta.textContent = `${preview.memberCount} listening · ${nowText}`;
+      }
+    } catch {
+      // ignore preview error
+    }
+  }
+
+  // Show direct Android APK download bar when running in a browser and APK is available
+  if (!window.GroicAndroid) {
+    try {
+      const apkRes = await fetch('/api/apk');
+      if (apkRes.ok) {
+        const apk = await apkRes.json();
+        if (apk.available) {
+          const mb = (apk.sizeBytes / (1024 * 1024)).toFixed(1);
+          els.apkDownloadLink.textContent = `Download Android APK (${mb} MB)`;
+          els.apkDownloadBar.classList.remove('hidden');
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Show local Wi-Fi URL tip when accessed on localhost so user can open on their phone easily
+  if (['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+    try {
+      const res = await fetch('/api/network');
+      if (res.ok) {
+        const info = await res.json();
+        if (info.lanUrls?.length) {
+          els.lanTip.innerHTML = `Open on your phone (same Wi-Fi): <code>${escapeHtml(
+            info.lanUrls[0]
+          )}</code>`;
+          els.lanTip.classList.remove('hidden');
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
+bootstrap();
