@@ -2,6 +2,10 @@ package com.groic.sync
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -26,6 +30,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
 
@@ -35,7 +40,11 @@ class MainActivity : AppCompatActivity() {
         private const val PREFS_NAME = "groic_prefs"
         private const val KEY_SERVER_URL = "server_url"
         private const val REQ_POST_NOTIFICATIONS = 1001
+        private const val CHAT_CHANNEL_ID = "groic_chat_channel"
+        private const val EXTRA_OPEN_CHAT = "extra_open_chat"
     }
+
+    private var chatNotifCounter = 5000
 
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: BackgroundWebView
@@ -50,6 +59,7 @@ class MainActivity : AppCompatActivity() {
         window.navigationBarColor = Color.parseColor("#0D0D10")
 
         requestNotificationPermissionIfNeeded()
+        ensureChatNotificationChannel()
 
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0D0D10"))
@@ -145,6 +155,8 @@ class MainActivity : AppCompatActivity() {
 
         PlaybackForegroundService.mediaActionListener = { action ->
             runOnUiThread {
+                webView.onResume()
+                webView.resumeTimers()
                 webView.evaluateJavascript(
                     "window.GroicBridge && window.GroicBridge.handleMediaAction('$action');",
                     null
@@ -176,8 +188,15 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_CHAT, false)) {
+            webView.evaluateJavascript(
+                "window.GroicBridge && window.GroicBridge.openChatTab();",
+                null
+            )
+            return
+        }
         val savedUrl = getConfiguredServerUrl()
-        if (savedUrl.isNotBlank()) {
+        if (savedUrl.isNotBlank() && intent.data != null) {
             loadAppUrl(savedUrl, intent)
         }
     }
@@ -281,6 +300,20 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun ensureChatNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHAT_CHANNEL_ID,
+                "Room Chat Messages",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Notifications when someone sends a chat message in your Groic room"
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(channel)
+        }
+    }
+
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(
@@ -341,6 +374,45 @@ class MainActivity : AppCompatActivity() {
         fun openServerSettings() {
             runOnUiThread {
                 showServerUrlDialog("Change your Groic server URL:")
+            }
+        }
+
+        @JavascriptInterface
+        fun showChatNotification(sender: String, message: String, roomName: String) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+
+            runOnUiThread {
+                val tapIntent = Intent(this@MainActivity, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(EXTRA_OPEN_CHAT, true)
+                }
+                val pending = PendingIntent.getActivity(
+                    this@MainActivity,
+                    chatNotifCounter,
+                    tapIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val title = if (roomName.isNotBlank()) "$sender · $roomName" else sender
+                val notification = NotificationCompat.Builder(this@MainActivity, CHAT_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_music_note)
+                    .setContentTitle(title)
+                    .setContentText(message)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .setContentIntent(pending)
+                    .build()
+
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(chatNotifCounter++, notification)
             }
         }
     }

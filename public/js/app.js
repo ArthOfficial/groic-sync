@@ -101,7 +101,8 @@ const els = {
   joinRoomBtn: $('join-room-btn'),
   recentRoomsWrap: $('recent-rooms-wrap'),
   recentRoomsList: $('recent-rooms-list'),
-  apkDownloadBar: $('apk-download-bar'),
+  apkDownloadCard: $('apk-download-card'),
+  apkVersionPill: $('apk-version-pill'),
   apkDownloadLink: $('apk-download-link'),
   lanTip: $('lan-tip'),
 
@@ -285,6 +286,9 @@ const syncPlayer = new SyncPlayer({
       socket.emit('player:seek', { position: value });
     }
   },
+  onOpenChatTab: () => {
+    if (roomState) switchTab('chat');
+  },
   onSyncStatus: (state, label) => {
     els.syncDot.className = 'status-dot';
     if (state === 'syncing') els.syncDot.classList.add('syncing');
@@ -379,6 +383,34 @@ socket.on('chat:message', (msg) => {
   if (activeTab !== 'chat' && msg.type === 'chat') {
     unreadChat++;
     updateBadges();
+  }
+
+  // Notify user when another member sends a chat message
+  if (msg.type === 'chat' && msg.clientId !== clientId) {
+    const appInBg = Boolean(window.__groicAppInBackground || document.hidden);
+    if (window.GroicAndroid && typeof window.GroicAndroid.showChatNotification === 'function') {
+      if (appInBg || activeTab !== 'chat') {
+        try {
+          window.GroicAndroid.showChatNotification(
+            String(msg.sender || 'Room member'),
+            String(msg.text || ''),
+            String(roomState.name || 'Groic Room')
+          );
+        } catch {
+          // ignore bridge error
+        }
+      }
+    } else if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+      try {
+        new Notification(`${msg.sender} · ${roomState.name}`, {
+          body: msg.text,
+          icon: '/icon.svg',
+          tag: `groic-chat-${roomState.code}`,
+        });
+      } catch {
+        // ignore
+      }
+    }
   }
 });
 
@@ -1056,12 +1088,15 @@ els.prevBtn.addEventListener('click', () => {
   if (!canControl()) return;
   socket.emit('player:prev', {}, (res) => {
     if (res?.error) showToast(res.error);
+    else if (res?.action === 'restarted') showToast('Restarted track (tap again for previous)');
   });
 });
 
 els.nextBtn.addEventListener('click', () => {
   if (!canControl()) return;
+  els.nextBtn.disabled = true;
   socket.emit('player:next', {}, (res) => {
+    els.nextBtn.disabled = !roomState?.currentTrack || !canControl();
     if (res?.error) showToast(res.error);
   });
 });
@@ -1349,16 +1384,18 @@ async function bootstrap() {
     }
   }
 
-  // Show direct Android APK download bar when running in a browser and APK is available
+  // Show dedicated Android APK download card on the website homepage (hidden inside the Android app itself)
   if (!window.GroicAndroid) {
     try {
       const apkRes = await fetch('/api/apk');
       if (apkRes.ok) {
         const apk = await apkRes.json();
         if (apk.available) {
-          const mb = (apk.sizeBytes / (1024 * 1024)).toFixed(1);
-          els.apkDownloadLink.textContent = `Download Android APK (${mb} MB)`;
-          els.apkDownloadBar.classList.remove('hidden');
+          const sizeLabel = apk.sizeBytes > 0 ? ` · ${(apk.sizeBytes / (1024 * 1024)).toFixed(1)} MB` : '';
+          const ver = apk.version && apk.version !== 'latest' ? apk.version : 'Latest';
+          els.apkVersionPill.textContent = `${ver}${sizeLabel}`;
+          els.apkDownloadLink.href = apk.url || '/download/groic.apk';
+          els.apkDownloadCard.classList.remove('hidden');
         }
       }
     } catch {

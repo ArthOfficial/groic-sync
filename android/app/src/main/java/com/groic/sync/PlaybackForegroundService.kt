@@ -88,14 +88,17 @@ class PlaybackForegroundService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_PLAY_PAUSE -> {
+                refreshForegroundNotification()
                 mediaActionListener?.invoke("toggle")
                 return START_STICKY
             }
             ACTION_NEXT -> {
+                refreshForegroundNotification()
                 mediaActionListener?.invoke("next")
                 return START_STICKY
             }
             ACTION_PREV -> {
+                refreshForegroundNotification()
                 mediaActionListener?.invoke("prev")
                 return START_STICKY
             }
@@ -111,21 +114,24 @@ class PlaybackForegroundService : Service() {
                 }
 
                 updateMediaSessionState()
-                val notification = buildNotification()
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    ServiceCompat.startForeground(
-                        this,
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
+                refreshForegroundNotification()
             }
         }
         return START_STICKY
+    }
+
+    private fun refreshForegroundNotification() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
     }
 
     private fun updateMediaSessionState() {
@@ -190,12 +196,21 @@ class PlaybackForegroundService : Service() {
         val intent = Intent(this, PlaybackForegroundService::class.java).apply {
             this.action = action
         }
-        return PendingIntent.getService(
-            this,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                this,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            PendingIntent.getService(
+                this,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
     }
 
     private fun ensureChannel() {

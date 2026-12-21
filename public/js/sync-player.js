@@ -30,6 +30,7 @@ export class SyncPlayer {
     onUserSeek,
     onEnded,
     onMediaAction,
+    onOpenChatTab,
     onSyncStatus,
     onUnlockNeeded,
   }) {
@@ -39,6 +40,7 @@ export class SyncPlayer {
     this.onUserSeek = onUserSeek;
     this.onEnded = onEnded;
     this.onMediaAction = onMediaAction;
+    this.onOpenChatTab = onOpenChatTab;
     this.onSyncStatus = onSyncStatus;
     this.onUnlockNeeded = onUnlockNeeded;
 
@@ -53,6 +55,7 @@ export class SyncPlayer {
     this.inRoom = false;
 
     this.loadedVideoId = null;
+    this.lastSeekNonce = -1;
     this.suppressEventsUntil = 0;
     this.lastLoadOrPlayAt = 0;
     this.lastBufferingAt = 0;
@@ -204,6 +207,12 @@ export class SyncPlayer {
 
     const targetPos = this.getTargetPosition();
     const isNewVideo = this.loadedVideoId !== track.id;
+    const incomingSeekNonce = Number(this.targetPlayback.seekNonce ?? -1);
+    const hasNewSeekNonce =
+      incomingSeekNonce >= 0 && incomingSeekNonce !== this.lastSeekNonce;
+    if (incomingSeekNonce >= 0) {
+      this.lastSeekNonce = incomingSeekNonce;
+    }
 
     if (isNewVideo) {
       this.loadedVideoId = track.id;
@@ -224,9 +233,10 @@ export class SyncPlayer {
     const ytState = this.player.getPlayerState?.();
     const actualPos = this.getCurrentTime();
     const drift = Math.abs(actualPos - targetPos);
+    const shouldSeek = forceSeek || hasNewSeekNonce;
 
     if (this.targetPlayback.isPlaying) {
-      if (forceSeek || drift > 0.75) {
+      if (shouldSeek || drift > 0.75) {
         this.lastLoadOrPlayAt = Date.now();
         this.suppressLocalEvents(1800);
         this.player.seekTo(targetPos, true);
@@ -243,7 +253,7 @@ export class SyncPlayer {
         this.suppressLocalEvents(1000);
         this.player.pauseVideo();
       }
-      if (forceSeek || drift > 0.5) {
+      if (shouldSeek || drift > 0.5) {
         this.suppressLocalEvents(900);
         this.player.seekTo(targetPos, true);
       }
@@ -479,12 +489,15 @@ export class SyncPlayer {
   }
 
   bindAndroidBridge() {
-    // Expose handler so the Kotlin Foreground Service Media Notification can control playback
+    // Expose handler so the Kotlin Foreground Service & Chat Notifications can drive the web app
     window.GroicBridge = {
       handleMediaAction: (action) => {
         if (action === 'play' || action === 'pause' || action === 'toggle' || action === 'next' || action === 'prev') {
           this.onMediaAction?.(action);
         }
+      },
+      openChatTab: () => {
+        this.onOpenChatTab?.();
       },
     };
   }
