@@ -166,6 +166,37 @@ app.get('/download/groic.apk', async (_req, res) => {
   return res.redirect(302, info.directUrl || FALLBACK_APK_URL);
 });
 
+app.get('/api/rooms/preview', (req, res) => {
+  const rawCodes = String(req.query.codes || '')
+    .split(',')
+    .map((c) => normalizeRoomCode(c))
+    .filter(Boolean)
+    .slice(0, 8);
+
+  const previews = [];
+  for (const code of rawCodes) {
+    const room = rooms.getRoom(code);
+    if (!room) continue;
+    previews.push({
+      exists: true,
+      code: room.code,
+      name: room.name,
+      memberCount: rooms.getOnlineMemberCount(room),
+      controlMode: room.controlMode,
+      isPlaying: Boolean(room.currentTrack && room.playback.isPlaying),
+      currentTrack: room.currentTrack
+        ? {
+            id: room.currentTrack.id,
+            title: room.currentTrack.title,
+            channel: room.currentTrack.channel,
+            thumbnail: room.currentTrack.thumbnail,
+          }
+        : null,
+    });
+  }
+  res.json({ rooms: previews });
+});
+
 app.get('/api/room/:code', (req, res) => {
   const room = rooms.getRoom(req.params.code);
   if (!room) {
@@ -177,6 +208,7 @@ app.get('/api/room/:code', (req, res) => {
     name: room.name,
     memberCount: rooms.getOnlineMemberCount(room),
     controlMode: room.controlMode,
+    isPlaying: Boolean(room.currentTrack && room.playback.isPlaying),
     currentTrack: room.currentTrack
       ? {
           id: room.currentTrack.id,

@@ -171,11 +171,17 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (fullscreenView != null) {
                     fullscreenCallback?.onCustomViewHidden()
-                } else if (webView.canGoBack()) {
-                    webView.goBack()
-                } else {
-                    // Move task to back instead of killing background playback
-                    moveTaskToBack(true)
+                    return
+                }
+                // Ask web app to minimize active room to Homepage (keeping playback alive);
+                // if already on Homepage, move app to background without stopping audio.
+                webView.evaluateJavascript(
+                    "(window.GroicBridge && window.GroicBridge.handleBackPress) ? window.GroicBridge.handleBackPress() : 'home';"
+                ) { result ->
+                    val state = result?.trim()?.trim('"')
+                    if (state != "minimized") {
+                        moveTaskToBack(true)
+                    }
                 }
             }
         })
