@@ -20,6 +20,67 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
 const APK_PATH = path.resolve(__dirname, '../groic-debug.apk');
+const GITHUB_REPO = process.env.GITHUB_REPO || 'ArthOfficial/groic-sync';
+const FALLBACK_APK_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/groic-sync.apk`;
+
+let releaseApkCache = { at: 0, data: null };
+
+async function getLatestApkInfo() {
+  if (fs.existsSync(APK_PATH)) {
+    const stat = fs.statSync(APK_PATH);
+    return {
+      available: true,
+      source: 'local',
+      version: 'latest',
+      sizeBytes: stat.size,
+      url: '/download/groic.apk',
+    };
+  }
+
+  if (releaseApkCache.data && Date.now() - releaseApkCache.at < 5 * 60_000) {
+    return releaseApkCache.data;
+  }
+
+  try {
+    const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+      headers: {
+        'User-Agent': 'groic-sync-server',
+        Accept: 'application/vnd.github+json',
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.ok) {
+      const release = await res.json();
+      const asset = (release.assets || []).find((a) => a.name?.endsWith('.apk'));
+      if (asset) {
+        const info = {
+          available: true,
+          source: 'github-release',
+          version: release.tag_name || 'latest',
+          sizeBytes: Number(asset.size) || 0,
+          url: '/download/groic.apk',
+          directUrl: asset.browser_download_url || FALLBACK_APK_URL,
+          publishedAt: release.published_at || null,
+        };
+        releaseApkCache = { at: Date.now(), data: info };
+        return info;
+      }
+    }
+  } catch {
+    // Fall back to canonical latest release download redirect
+  }
+
+  const fallback = {
+    available: true,
+    source: 'github-redirect',
+    version: 'latest',
+    sizeBytes: 0,
+    url: '/download/groic.apk',
+    directUrl: FALLBACK_APK_URL,
+  };
+  releaseApkCache = { at: Date.now(), data: fallback };
+  return fallback;
+}
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -89,19 +150,19 @@ app.get('/api/network', (req, res) => {
   });
 });
 
-app.get('/api/apk', (_req, res) => {
-  const available = fs.existsSync(APK_PATH);
-  const sizeBytes = available ? fs.statSync(APK_PATH).size : 0;
-  res.json({ available, sizeBytes, url: '/download/groic.apk' });
+app.get('/api/apk', async (_req, res) => {
+  const info = await getLatestApkInfo();
+  res.json(info);
 });
 
-app.get('/download/groic.apk', (_req, res) => {
-  if (!fs.existsSync(APK_PATH)) {
-    return res.status(404).json({ error: 'Android APK not built yet' });
+app.get('/download/groic.apk', async (_req, res) => {
+  if (fs.existsSync(APK_PATH)) {
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', 'attachment; filename="groic-sync.apk"');
+    return res.sendFile(APK_PATH);
   }
-  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-  res.setHeader('Content-Disposition', 'attachment; filename="groic-sync.apk"');
-  return res.sendFile(APK_PATH);
+  const info = await getLatestApkInfo();
+  return res.redirect(302, info.directUrl || FALLBACK_APK_URL);
 });
 
 app.get('/api/room/:code', (req, res) => {
@@ -419,11 +480,27 @@ io.on('connection', (socket) => {
     ack?.({ ok: true });
   });
 
-  socket.on('player:next', (_payload, ack) => {
+  socket.on('player:next', async (_payload, ack) => {
     const ctx = requireContext();
     if (!ctx) return ack?.({ error: 'Not in a room' });
+    const prevTrackId = ctx.room.currentTrack?.id || null;
     const res = rooms.nextTrack(ctx.room, ctx.clientId, { fromEnded: false });
     if (res.error) return ack?.({ error: res.error });
+
+    // If queue was empty when user tapped Next, play a related YouTube track automatically
+    if (!ctx.room.currentTrack && prevTrackId) {
+      try {
+        const related = await getRelatedVideos(prevTrackId, 10);
+        const recentIds = new Set(ctx.room.history.slice(-10).map((t) => t.id));
+        const nextAuto = related.find((r) => !recentIds.has(r.id)) || related[0];
+        if (nextAuto && !ctx.room.currentTrack) {
+          rooms.playAutoRelated(ctx.room, nextAuto);
+        }
+      } catch {
+        // Ignore related lookup failure
+      }
+    }
+
     broadcastRoom(ctx.room);
     ack?.({ ok: true });
   });
@@ -434,7 +511,7 @@ io.on('connection', (socket) => {
     const res = rooms.prevTrack(ctx.room, ctx.clientId);
     if (res.error) return ack?.({ error: res.error });
     broadcastRoom(ctx.room);
-    ack?.({ ok: true });
+    ack?.({ ok: true, action: res.action });
   });
 
   socket.on('player:ended', async (payload) => {

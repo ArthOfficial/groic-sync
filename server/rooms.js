@@ -126,6 +126,7 @@ export class RoomManager {
         position: 0,
         updatedAt: now,
         rate: 1,
+        seekNonce: 0,
       },
       queue: [],
       history: [],
@@ -330,6 +331,7 @@ export class RoomManager {
       position: 0,
       updatedAt: Date.now(),
       rate: 1,
+      seekNonce: (room.playback.seekNonce || 0) + 1,
     };
     room.seq++;
     this.pushSystemMessage(room, `${member?.name || 'Someone'} played "${track.title}"`);
@@ -450,6 +452,7 @@ export class RoomManager {
           ? Math.min(safePos, room.currentTrack.durationSec)
           : safePos,
       updatedAt: Date.now(),
+      seekNonce: (room.playback.seekNonce || 0) + 1,
     };
     room.seq++;
     return { room };
@@ -468,7 +471,13 @@ export class RoomManager {
 
     const now = Date.now();
     if (fromEnded && room.loopMode === 'track') {
-      room.playback = { isPlaying: true, position: 0, updatedAt: now, rate: 1 };
+      room.playback = {
+        isPlaying: true,
+        position: 0,
+        updatedAt: now,
+        rate: 1,
+        seekNonce: (room.playback.seekNonce || 0) + 1,
+      };
       room.seq++;
       return { room };
     }
@@ -488,6 +497,7 @@ export class RoomManager {
       position: 0,
       updatedAt: now,
       rate: 1,
+      seekNonce: (room.playback.seekNonce || 0) + 1,
     };
     room.seq++;
     return { room };
@@ -498,14 +508,18 @@ export class RoomManager {
     const now = Date.now();
     const livePos = this.getLivePosition(room, now);
 
-    if (room.currentTrack && (livePos > 4 || room.history.length === 0)) {
+    // If > 5s into the song (or no history exists), restart current song from 0:00;
+    // pressing Previous again immediately jumps to the previous song in history.
+    if (room.currentTrack && (livePos > 5 || room.history.length === 0)) {
       room.playback = {
         ...room.playback,
+        isPlaying: true,
         position: 0,
         updatedAt: now,
+        seekNonce: (room.playback.seekNonce || 0) + 1,
       };
       room.seq++;
-      return { room };
+      return { room, action: 'restarted' };
     }
 
     const prev = room.history.pop();
@@ -520,9 +534,10 @@ export class RoomManager {
       position: 0,
       updatedAt: now,
       rate: 1,
+      seekNonce: (room.playback.seekNonce || 0) + 1,
     };
     room.seq++;
-    return { room };
+    return { room, action: 'previous' };
   }
 
   playFromQueue(room, uid, clientId) {
@@ -541,6 +556,7 @@ export class RoomManager {
       position: 0,
       updatedAt: Date.now(),
       rate: 1,
+      seekNonce: (room.playback.seekNonce || 0) + 1,
     };
     room.seq++;
     return { room };
@@ -610,6 +626,7 @@ export class RoomManager {
       position: 0,
       updatedAt: Date.now(),
       rate: 1,
+      seekNonce: (room.playback.seekNonce || 0) + 1,
     };
     room.seq++;
     this.pushSystemMessage(room, `Autoplay started "${track.title}"`);

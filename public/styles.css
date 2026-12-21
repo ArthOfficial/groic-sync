@@ -427,6 +427,32 @@ button,
   font-weight: 600;
 }
 
+.apk-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  border-color: rgba(255, 90, 54, 0.32);
+}
+
+.apk-card-copy {
+  flex: 1;
+  min-width: 220px;
+}
+
+.apk-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.apk-dl-btn {
+  text-decoration: none;
+  flex-shrink: 0;
+}
+
 /* ==================== ROOM VIEW ==================== */
 
 .room-view {

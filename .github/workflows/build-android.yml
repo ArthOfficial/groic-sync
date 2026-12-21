@@ -2,15 +2,20 @@ name: Build Android APK
 
 on:
   push:
+    branches:
+      - main
     paths:
       - 'android/**'
       - '.github/workflows/build-android.yml'
   workflow_dispatch:
     inputs:
       server_url:
-        description: 'Default Groic server URL baked into the APK (optional, e.g. https://your-app.onrender.com)'
+        description: 'Default Groic server URL baked into the APK (optional)'
         required: false
         default: ''
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -40,6 +45,7 @@ jobs:
           else
             gradle assembleDebug
           fi
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/groic-sync.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -47,3 +53,14 @@ jobs:
           name: groic-android-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
+
+      - name: Publish Latest APK to GitHub Release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          gh release create "$TAG" android/app/build/outputs/apk/debug/groic-sync.apk \
+            --title "Groic Sync $TAG (Android APK)" \
+            --notes "Automated Android APK build for Groic Sync (${{ github.event.inputs.server_url || vars.GROIC_SERVER_URL || 'configurable server' }})." \
+            --latest
